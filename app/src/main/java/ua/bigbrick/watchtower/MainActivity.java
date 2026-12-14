@@ -25,6 +25,7 @@ public final class MainActivity extends Activity {
     private static final int GREEN = 0xff006b5d;
     private static final int MUTED = 0xff526671;
     private Credentials credentials;
+    private AppUpdater updater;
     private LinearLayout root;
     private Catalog catalog;
     private final Deque<Screen> history = new ArrayDeque<>();
@@ -47,6 +48,7 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         credentials = new Credentials(this);
+        updater = new AppUpdater(this, state);
         root = column();
         root.setBackgroundColor(DARK);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -57,6 +59,22 @@ public final class MainActivity extends Activity {
         setContentView(root);
         if (credentials.connected()) refresh(null);
         else connect("");
+        if (state == null) updater.check(false);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        updater.save(state);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        updater.onActivityResult(request);
+    }
+
+    @Override protected void onDestroy() {
+        updater.close();
+        super.onDestroy();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -130,6 +148,7 @@ public final class MainActivity extends Activity {
         body.addView(keys);
         if (!error.isEmpty()) body.addView(label(error, 15, 0xff983f27, false));
         body.addView(button("Підключити", () -> refresh(keys.getText().toString().trim())));
+        updateButton(body);
     }
 
     private void refresh(String input) {
@@ -168,6 +187,7 @@ public final class MainActivity extends Activity {
                         LinearLayout retry = screen("Personal Watchtower", null, null);
                         retry.addView(label(reason, 17, DARK, false));
                         retry.addView(button("Повторити", () -> refresh(null)));
+                        updateButton(retry);
                         retry.addView(button("Від’єднати пристрій локально", this::disconnect));
                     }
                 });
@@ -247,7 +267,12 @@ public final class MainActivity extends Activity {
             link.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             body.addView(link);
         }
+        updateButton(body);
         body.addView(button("Від’єднати пристрій локально", this::disconnect));
+    }
+
+    private void updateButton(LinearLayout body) {
+        body.addView(button("Перевірити оновлення застосунку", () -> updater.check(true)));
     }
 
     private static String[] filters(String type) {
