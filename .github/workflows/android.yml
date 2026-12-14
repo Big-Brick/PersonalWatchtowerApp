@@ -13,17 +13,14 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
       - uses: gradle/actions/setup-gradle@v5
-        with:
-          gradle-version: '8.9'
       - run: |
           cmake -S . -B build/core
           cmake --build build/core
           ctest --test-dir build/core --output-on-failure
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
-      - run: gradle :app:assembleDebug --no-daemon
+      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager' 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+      - run: ./gradlew :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: PersonalWatchtower-debug
