@@ -68,7 +68,7 @@ Feed loadFeed(const ReadPage& readPage) {
 std::string serialize(const Feed& feed) {
     auto items = Json::array();
     for (const auto& item : feed.unread)
-        items.push_back({{"title",item.title},{"content",item.content},{"date",item.discoveredAt}});
+        items.push_back(item.id);
     return Json{{"unread",std::move(items)},{"pending",feed.pending}}.dump();
 }
 }

@@ -26,7 +26,7 @@ Every master build uses an increasing version code and publishes a public APK to
 2. Paste the complete JSON into the app and tap **Підключити**. After a successful request only the encrypted credentials are saved, using Android Keystore.
 3. Add **Personal Watchtower** from the launcher widget picker. Tap the widget to open the app. Use **Оновити** to reload the feed and both counters. Background updates are scheduled every 30 minutes, subject to network and Android power policies.
 
-The client only calls GET /api/client/v1/sync. Each refresh starts at cursor 0 and traverses the full feed because v1 has no unread-only filter. The C++ core keeps unread news from active lines and standalone items for display, and counts pending actions including snoozed ones. Opening news leaves it unread. Data is held in memory only. The launcher displays the latest widget counters with the time of refresh. Disconnect clears local credentials. Revoke the device on the site to invalidate its key.
+The client only calls GET /api/client/v1/sync. Each refresh starts at cursor 0 and traverses the full feed because v1 has no unread-only filter. The C++ core identifies unread news from active lines and standalone items, and counts pending actions including snoozed ones. The app indexes all returned records in memory for browsing, filtering, and navigation between related sections. The widget skips that index. Opening news leaves it unread. Data is held in memory only. The launcher displays the latest widget counters with the time of refresh. Disconnect clears local credentials. Revoke the device on the site to invalidate its key.
 
 ## Build
 

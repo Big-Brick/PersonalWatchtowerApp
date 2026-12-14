@@ -13,10 +13,10 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
 import org.json.JSONException;
-import org.json.JSONObject;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
+import java.util.*;
+import android.text.Editable;
+import android.text.TextWatcher;
+import ua.bigbrick.watchtower.Catalog.Entry;
 
 public final class MainActivity extends Activity {
     private static final int DARK = 0xff102e37;
@@ -24,10 +24,22 @@ public final class MainActivity extends Activity {
     private static final int MUTED = 0xff526671;
     private Credentials credentials;
     private LinearLayout root;
-    private Client.Feed feed;
-    private boolean detail;
+    private Catalog catalog;
+    private final Deque<Screen> history = new ArrayDeque<>();
+    private Screen current;
+    private static final class Screen {
+        final String type;
+        final Entry item, parent;
+        String query = "";
+        int filter, scroll, limit = 25;
+        Screen(String type, Entry item, Entry parent) {
+            this.type = type;
+            this.item = item;
+            this.parent = parent;
+            if (parent != null && filters(type).length > 1) filter = filters(type).length - 1;
+        }
+    }
     private boolean loading;
-    private int scroll;
     private ScrollView page;
 
     @Override protected void onCreate(Bundle state) {
@@ -47,7 +59,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (credentials.connected() && !loading) refresh(null);
+        if (credentials.connected() && !loading) { current = null; refresh(null); }
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -101,8 +113,8 @@ public final class MainActivity extends Activity {
 
     private void connect(String error) {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        detail = false;
-        feed = null;
+        history.clear();
+        catalog = null;
         LinearLayout body = screen("Personal Watchtower", null, null);
         body.addView(label("Підключити цей пристрій", 24, DARK, true));
         body.addView(label("На сайті введи назву пристрою, вибери «Тільки читання» та натисни «Видати ключі». Скопіюй увесь JSON у поле нижче.", 16, MUTED, false));
@@ -121,16 +133,16 @@ public final class MainActivity extends Activity {
     private void refresh(String input) {
         if (loading) return;
         loading = true;
-        detail = false;
-        scroll = 0;
-        feed = null;
+        history.clear();
+        catalog = null;
         LinearLayout body = screen("Personal Watchtower", null, null);
         body.addView(new ProgressBar(this));
-        body.addView(label("Завантажую новини…", 17, MUTED, false));
+        body.addView(label("Завантажую дані…", 17, MUTED, false));
         Client.IO.execute(() -> {
             try {
                 String access = input == null ? credentials.read() : input;
-                Client.Feed result = new Client(access).read();
+                Catalog snapshot = new Catalog();
+                Client.Feed result = new Client(access).readCatalog(snapshot);
                 if (input != null) credentials.save(access);
                 runOnUiThread(() -> {
                     CounterWidget.schedule(this);
@@ -138,8 +150,8 @@ public final class MainActivity extends Activity {
                     if (isDestroyed() || isFinishing()) return;
                     loading = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                    feed = result;
-                    showList();
+                    catalog = snapshot;
+                    select(current == null ? "news" : current.type);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
@@ -162,63 +174,302 @@ public final class MainActivity extends Activity {
     }
 
     private void disconnect() {
+        current = null;
         credentials.clear();
         CounterWidget.cancel(this);
         CounterWidget.display(this, null, "Підключити");
         connect("");
     }
 
-    private String date(JSONObject item) {
-        String value = item.optString("date");
-        try {
-            return DateTimeFormatter.ofPattern("dd.MM.yyyy  HH:mm")
-                    .withZone(ZoneId.systemDefault()).format(Instant.parse(value));
-        } catch (java.time.DateTimeException ignored) { return value; }
+    private void select(String type) {
+        history.clear();
+        current = new Screen(type, null, null);
+        render();
     }
 
-    private void showList() {
-        detail = false;
-        LinearLayout body = screen("Personal Watchtower", "Оновити", () -> refresh(null));
-        body.addView(label("Непрочитані · " + feed.news.length(), 23, DARK, true));
-        if (feed.news.length() == 0) body.addView(label("Непрочитаних новин немає.", 16, MUTED, false));
-        for (int i = 0; i < feed.news.length(); ++i) {
-            JSONObject news = feed.news.optJSONObject(i);
-            LinearLayout card = column();
-            GradientDrawable background = new GradientDrawable();
-            background.setColor(0xffffffff);
-            background.setCornerRadius(dp(14));
-            card.setBackground(background);
-            card.setPadding(dp(16), dp(10), dp(16), dp(12));
-            card.addView(label(date(news), 13, GREEN, true));
-            card.addView(label(news.optString("title"), 18, DARK, true));
-            TextView excerpt = label(news.optString("content"), 15, MUTED, false);
+    private void push(Screen next) {
+        current.scroll = page.getScrollY();
+        history.push(current);
+        current = next;
+        render();
+    }
+
+    @Override public void onBackPressed() {
+        if (history.isEmpty()) {
+            if (catalog != null && !current.type.equals("news")) select("news");
+            else super.onBackPressed();
+        } else {
+            current = history.pop();
+            render();
+        }
+    }
+
+    private void render() {
+        boolean nested = !history.isEmpty();
+        LinearLayout body = screen(nested ? Catalog.sections.get(current.type) : "Personal Watchtower",
+                nested ? "Назад" : "Оновити", nested ? this::onBackPressed : () -> refresh(null));
+        if (current.item != null) detail(body, current.item);
+        else if (current.type.equals("more")) menu(body);
+        else list(body);
+        if (!nested) navigation();
+        ScrollView shown = page;
+        int y = current.scroll;
+        shown.post(() -> shown.scrollTo(0, y));
+    }
+
+    private void navigation() {
+        LinearLayout nav = new LinearLayout(this);
+        for (String type : new String[]{"news","actions","lines","more"}) {
+            String name = Catalog.sections.getOrDefault(type, "Ще");
+            Button tab = button(name, () -> select(type));
+            tab.setMinWidth(0);
+            tab.setMinimumWidth(0);
+            tab.setPadding(0, dp(8), 0, dp(8));
+            boolean active = current.type.equals(type) || (type.equals("more") &&
+                    !Arrays.asList("news","actions","lines").contains(current.type));
+            tab.setTextColor(active ? 0xff75edcc : 0xffdcebe9);
+            tab.setBackgroundColor(active ? 0xff20484f : DARK);
+            nav.addView(tab, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        root.addView(nav);
+    }
+
+    private void menu(LinearLayout body) {
+        for (String type : Catalog.sections.keySet()) {
+            if (type.equals("instructions")) body.addView(label("Моніторинг", 21, DARK, true));
+            if (type.equals("jobs")) body.addView(label("Система", 21, DARK, true));
+            if (type.equals("tasks")) body.addView(label("Архів", 21, DARK, true));
+            if (Arrays.asList("news","actions","lines").contains(type)) continue;
+            Button link = button(Catalog.sections.get(type) + "  ·  " + catalog.rows(type).size(),
+                    () -> push(new Screen(type, null, null)));
+            link.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            body.addView(link);
+        }
+        body.addView(button("Від’єднати пристрій локально", this::disconnect));
+    }
+
+    private static String[] filters(String type) {
+        switch (type) {
+            case "news": case "results": return new String[]{"Непрочитані","Прочитані","Усі"};
+            case "actions": return new String[]{"До виконання","Виконані","Відхилені","Усі"};
+            case "lines": return new String[]{"Активні","Архів","Усі"};
+            case "workers": return new String[]{"Увімкнені","Вимкнені","Усі"};
+            default: return new String[0];
+        }
+    }
+
+    private boolean matches(Entry e) {
+        int filter = current.filter;
+        if (filter == filters(e.type).length - 1) return true;
+        switch (e.type) {
+            case "news": return filter == 0 ? catalog.unread(e) : !e.get("read_at").isEmpty();
+            case "results": return catalog.unread(e) == (filter == 0);
+            case "actions": return e.get("state").equals(new String[]{"pending","completed","dismissed"}[filter]);
+            case "lines": return e.is("archived") == (filter == 1);
+            case "workers": return e.is("enabled") == (filter == 0);
+            default: return true;
+        }
+    }
+
+    private boolean belongs(Entry e, Entry parent) {
+        if (parent == null) return true;
+        switch (parent.type) {
+            case "lines": return catalog.line(e) == parent;
+            case "news": return parent.key.equals(e.get("news_id"));
+            case "results": return parent.key.equals(e.get("result_id"));
+            case "instructions": return parent.key.equals(e.get("instruction_id"));
+            case "workers": return parent.key.equals(e.get("worker_id"));
+            case "jobs": return parent.key.equals(e.get("job_id"));
+            case "tasks": return parent.key.equals(e.get("task_id"));
+            case "runs": return parent.key.equals(e.get("run_id"));
+            default: return false;
+        }
+    }
+
+    private void list(LinearLayout body) {
+        String type = current.type;
+        if (current.parent != null) body.addView(label(catalog.title(current.parent), 16, GREEN, true));
+        TextView heading = label("", 23, DARK, true);
+        body.addView(heading);
+        String[] options = filters(type);
+        if (options.length > 0) {
+            HorizontalScrollView strip = new HorizontalScrollView(this);
+            LinearLayout row = new LinearLayout(this);
+            for (int i=0; i<options.length; i++) {
+                int index = i;
+                Button option = button(options[i], () -> {
+                    current.filter = index;
+                    current.scroll = 0;
+                    current.limit = 25;
+                    render();
+                });
+                option.setBackgroundColor(i == current.filter ? GREEN : 0xffe3eeec);
+                option.setTextColor(i == current.filter ? 0xffffffff : DARK);
+                row.addView(option);
+            }
+            strip.addView(row);
+            body.addView(strip);
+            View selected = row.getChildAt(current.filter);
+            strip.post(() -> strip.scrollTo(selected.getLeft(), 0));
+        }
+        EditText search = new EditText(this);
+        search.setSingleLine();
+        search.setHint("Пошук у списку");
+        search.setText(current.query);
+        body.addView(search);
+        LinearLayout cards = column();
+        body.addView(cards);
+        List<Entry> entries = new ArrayList<>();
+        for (Entry e : catalog.rows(type))
+            if (belongs(e, current.parent) && matches(e)) entries.add(e);
+        entries.sort(Comparator.comparing(catalog::time).reversed());
+        if (type.equals("actions")) entries.sort(Comparator.comparing(e ->
+                e.get("deadline").isEmpty() ? "~" : e.get("deadline")));
+        Runnable redraw = () -> {
+            cards.removeAllViews();
+            int count = 0;
+            String query = current.query.trim().toLowerCase(Locale.ROOT);
+            for (Entry e : entries) {
+                if (!query.isEmpty() && !catalog.title(e).toLowerCase(Locale.ROOT).contains(query)
+                        && !e.data.toString().toLowerCase(Locale.ROOT).contains(query)) continue;
+                if (++count <= current.limit) card(cards, e);
+            }
+            heading.setText(Catalog.sections.get(type) + " · " + count);
+            if (count == 0) cards.addView(label("Немає записів за цими умовами.", 16, MUTED, false));
+            if (count > current.limit) cards.addView(button("Показати ще", () -> {
+                current.limit += 25;
+                current.scroll = page.getScrollY();
+                render();
+            }));
+        };
+        redraw.run();
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable s) {
+                current.query = s.toString();
+                current.limit = 25;
+                redraw.run();
+            }
+        });
+    }
+
+    private void card(LinearLayout parent, Entry e) {
+        LinearLayout card = column();
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(0xffffffff);
+        background.setCornerRadius(dp(14));
+        card.setBackground(background);
+        card.setPadding(dp(16), dp(10), dp(16), dp(12));
+        StringJoiner meta = new StringJoiner("  ·  ");
+        Entry line = catalog.line(e);
+        if (line != null && line != e) meta.add(catalog.title(line));
+        if (!catalog.status(e).isEmpty()) meta.add(catalog.status(e));
+        if (!catalog.time(e).isEmpty()) meta.add(Catalog.date(catalog.time(e)));
+        if (meta.length() > 0) card.addView(label(meta.toString(), 13, GREEN, true));
+        TextView title = label(catalog.title(e), 18, DARK, true);
+        title.setMaxLines(3);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(title);
+        String preview = catalog.summary(e);
+        if (!preview.isEmpty()) {
+            TextView excerpt = label(preview.substring(0, Math.min(350, preview.length())), 15, MUTED, false);
             excerpt.setMaxLines(3);
             excerpt.setEllipsize(TextUtils.TruncateAt.END);
             card.addView(excerpt);
-            card.setOnClickListener(v -> showNews(news));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-            params.topMargin = dp(12);
-            body.addView(card, params);
         }
-        body.addView(button("Від’єднати пристрій локально", this::disconnect));
-        ScrollView list = page;
-        list.post(() -> list.scrollTo(0, scroll));
+        card.setOnClickListener(v -> push(new Screen(e.type, e, null)));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(12);
+        parent.addView(card, params);
     }
 
-    private void showNews(JSONObject news) {
-        scroll = page.getScrollY();
-        detail = true;
-        LinearLayout body = screen("Новина", "До списку", this::showList);
-        body.addView(label(date(news), 14, GREEN, true));
-        body.addView(label(news.optString("title"), 23, DARK, true));
-        TextView text = label(news.optString("content"), 17, DARK, false);
-        text.setLineSpacing(dp(4), 1);
+    private void field(LinearLayout body, String caption, String value) {
+        if (value.isEmpty()) return;
+        TextView name = label(caption, 14, GREEN, true);
+        name.setPadding(0, dp(16), 0, 0);
+        body.addView(name);
+        TextView text = label(value, 16, DARK, false);
+        text.setLineSpacing(dp(3), 1);
         text.setTextIsSelectable(true);
         body.addView(text);
     }
 
-    @Override public void onBackPressed() {
-        if (detail) showList();
-        else super.onBackPressed();
+    private void related(LinearLayout body, Entry parent, String... types) {
+        for (String type : types) {
+            int count = 0;
+            for (Entry row : catalog.rows(type)) if (belongs(row, parent)) count++;
+            if (count > 0) body.addView(button(Catalog.sections.get(type) + " · " + count,
+                    () -> push(new Screen(type, null, parent))));
+        }
+    }
+
+    private void link(LinearLayout body, Entry entry) {
+        if (entry == null) return;
+        body.addView(button(Catalog.sections.get(entry.type) + " · " + catalog.title(entry),
+                () -> push(new Screen(entry.type, entry, null))));
+    }
+
+    private void detail(LinearLayout body, Entry e) {
+        if (!catalog.status(e).isEmpty()) body.addView(label(catalog.status(e), 14, GREEN, true));
+        body.addView(label(catalog.title(e), 23, DARK, true));
+        if (!catalog.time(e).isEmpty()) body.addView(label(Catalog.date(catalog.time(e)), 14, MUTED, false));
+        if (e.type.equals("workers")) field(body, "Графік", Catalog.schedule(e));
+        if (e.type.equals("results")) {
+            Entry read = catalog.find("result_reads", e.key);
+            if (read != null) field(body, "Прочитано", Catalog.date(read.get("read_at")));
+        }
+        String[][] fields = {
+            {"deadline","Термін виконання"}, {"snoozed_until","Відкладено до"},
+            {"base_criticality","Базова критичність"}, {"next_due_at","Наступна перевірка"},
+            {"last_started_at","Останній запуск"}, {"scheduled_for","Заплановано на"},
+            {"finished_at","Завершено"}, {"event_date","Дата події"}, {"read_at","Прочитано"},
+            {"summary","Підсумок"}, {"description","Опис"}, {"content","Текст"},
+            {"context_notes","Контекст"}, {"url","Посилання"}, {"value","Значення"},
+            {"additional","Додаткові вказівки"}, {"report","Звіт"}, {"error","Помилка"},
+            {"last_error","Остання помилка"}, {"config","Конфігурація"}, {"before_json","До зміни"},
+            {"run_status","Стан запуску"}, {"lease_until","Резервування до"},
+            {"prompt_text","Промпт"}, {"snapshot","Знімок перевірки"},
+            {"raw_request_body","Запит"}, {"raw_response_body","Відповідь"}
+        };
+        for (String[] pair : fields) {
+            String value = e.get(pair[0]);
+            if (value.isEmpty()) continue;
+            if (value.startsWith("{") || value.startsWith("[")) {
+                try {
+                    Object json = new org.json.JSONTokener(value).nextValue();
+                    if (json instanceof org.json.JSONObject)
+                        value = ((org.json.JSONObject) json).toString(2);
+                    if (json instanceof org.json.JSONArray)
+                        value = ((org.json.JSONArray) json).toString(2);
+                } catch (JSONException ignored) {}
+            } else if (value.contains("T") && value.endsWith("Z")) value = Catalog.date(value);
+            field(body, pair[1], value);
+        }
+        if (!e.type.equals("lines")) link(body, catalog.line(e));
+        link(body, catalog.find("news", e.get("news_id")));
+        link(body, catalog.find("instructions", e.get("instruction_id")));
+        link(body, catalog.find("workers", e.get("worker_id")));
+        link(body, catalog.find("results", e.get("result_id")));
+        link(body, catalog.find("jobs", e.get("job_id")));
+        link(body, catalog.find("tasks", e.get("task_id")));
+        link(body, catalog.find("runs", e.get("run_id")));
+        switch (e.type) {
+            case "lines": related(body,e,"instructions","workers","results","news","actions","facts","links","jobs"); break;
+            case "news": related(body,e,"actions","facts","links"); break;
+            case "instructions": related(body,e,"workers","results","instruction_versions","jobs"); break;
+            case "workers": related(body,e,"results","jobs","dispatches","worker_automations"); break;
+            case "results": related(body,e,"news","invocations"); link(body,catalog.find("executions",e.key)); break;
+            case "jobs": related(body,e,"executions","dispatches"); break;
+            case "tasks": related(body,e,"runs"); break;
+            case "runs": related(body,e,"sources"); break;
+        }
+        Button raw = button("Усі поля запису", () -> {});
+        raw.setOnClickListener(v -> {
+            raw.setVisibility(View.GONE);
+            try { field(body, "Дані API", e.data.toString(2)); }
+            catch (JSONException ignored) { field(body, "Дані API", e.data.toString()); }
+        });
+        body.addView(raw);
     }
 }

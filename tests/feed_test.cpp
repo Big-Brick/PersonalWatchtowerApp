@@ -25,7 +25,8 @@ int main() {
     });
     assert(calls==2 && feed.pending==1 && feed.unread.size()==2);
     assert(feed.unread.front().id=="new" && feed.unread.back().id=="old");
-    assert(watchtower::serialize(feed).find("Новина")!=std::string::npos);
+    assert(feed.unread.front().content=="Новина");
+    assert(watchtower::serialize(feed)==R"({"pending":1,"unread":["new","old"]})");
     try {
         watchtower::loadFeed([](auto){return R"({"changes":[],"cursor":0,"more":true})";});
         return 1;

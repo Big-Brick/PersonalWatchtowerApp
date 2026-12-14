@@ -1,6 +1,5 @@
 package ua.bigbrick.watchtower;
 
-import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -18,6 +17,7 @@ final class Client {
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
     static final String SITE = "https://personal-watchtower.bigbrick.chatgpt.site";
     private final String token, gateway;
+    private Catalog catalog;
 
     Client(String credentials) throws JSONException {
         JSONObject data = new JSONObject(credentials);
@@ -39,12 +39,19 @@ final class Client {
 
     private native byte[] load() throws IOException;
 
+    Feed readCatalog(Catalog target) throws Exception {
+        catalog = target;
+        Feed feed = read();
+        target.index(feed.news);
+        return feed;
+    }
+
     Feed read() throws Exception {
         return new Feed(new JSONObject(new String(load(), StandardCharsets.UTF_8)));
     }
 
     // Called by the shared C++ reader once per page. Never forward credentials.
-    private byte[] fetch(long cursor) throws IOException {
+    private byte[] fetch(long cursor) throws IOException, JSONException {
         URL url = new URL(SITE + "/api/client/v1/sync?limit=40&cursor=" + cursor);
         HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
         try {
@@ -64,7 +71,9 @@ final class Client {
                 byte[] block = new byte[16384];
                 int count;
                 while ((count = in.read(block)) != -1) buffer.write(block, 0, count);
-                return buffer.toByteArray();
+                byte[] page = buffer.toByteArray();
+                if (catalog != null) catalog.accept(new JSONObject(new String(page, StandardCharsets.UTF_8)));
+                return page;
             }
         } finally {
             connection.disconnect();
