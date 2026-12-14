@@ -1,0 +1,10 @@
+<resources>
+    <style name="Watchtower" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#F4F6F8</item>
+        <item name="android:statusBarColor">#102E37</item>
+        <item name="android:navigationBarColor">#102E37</item>
+        <item name="android:colorAccent">#006B5D</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

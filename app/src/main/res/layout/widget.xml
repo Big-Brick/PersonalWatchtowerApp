@@ -1,0 +1,26 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget" android:orientation="vertical" android:gravity="center_vertical"
+    android:paddingHorizontal="16dp" android:paddingVertical="8dp"
+    android:background="@drawable/widget_background"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+        <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:textColor="#F2FAF9" android:textStyle="bold" android:text="Watchtower"/>
+        <TextView android:id="@+id/status" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:textColor="#B3CDD0" android:textSize="12sp"/>
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp">
+        <LinearLayout android:orientation="vertical" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1">
+            <TextView android:id="@+id/news" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="—" android:textSize="27sp" android:textStyle="bold" android:textColor="#75EDCC"/>
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="Непрочитані" android:textColor="#F2FAF9" android:textSize="13sp"/>
+        </LinearLayout>
+        <LinearLayout android:orientation="vertical" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1">
+            <TextView android:id="@+id/actions" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="—" android:textSize="27sp" android:textStyle="bold" android:textColor="#FFD38A"/>
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="Дії до виконання" android:textColor="#F2FAF9" android:textSize="13sp"/>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>
