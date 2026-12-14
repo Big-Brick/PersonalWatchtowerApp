@@ -13,6 +13,8 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
 import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONArray;
 import java.util.*;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -260,7 +262,7 @@ public final class MainActivity extends Activity {
 
     private boolean matches(Entry e) {
         int filter = current.filter;
-        if (filter == filters(e.type).length - 1) return true;
+        if (filter > 0 && filter == filters(e.type).length - 1) return true;
         switch (e.type) {
             case "news": return filter == 0 ? catalog.unread(e) : !e.get("read_at").isEmpty();
             case "results": return catalog.unread(e) == (filter == 0);
@@ -391,6 +393,10 @@ public final class MainActivity extends Activity {
         body.addView(name);
         TextView text = label(value, 16, DARK, false);
         text.setLineSpacing(dp(3), 1);
+        if (value.startsWith("https://") || value.startsWith("http://")) {
+            android.text.util.Linkify.addLinks(text, android.text.util.Linkify.WEB_URLS);
+            text.setLinkTextColor(GREEN);
+        }
         text.setTextIsSelectable(true);
         body.addView(text);
     }
@@ -408,6 +414,45 @@ public final class MainActivity extends Activity {
         if (entry == null) return;
         body.addView(button(Catalog.sections.get(entry.type) + " · " + catalog.title(entry),
                 () -> push(new Screen(entry.type, entry, null))));
+    }
+
+    private boolean report(LinearLayout body, String value, String summary) {
+        JSONObject data;
+        try { data = new JSONObject(value); }
+        catch (JSONException ignored) { return false; }
+        if (!data.has("summary") && !data.has("report") && !data.has("checked")) return false;
+        String brief = data.optString("summary", "");
+        if (!brief.equals(summary)) field(body, "Підсумок звіту", brief);
+        field(body, "Повний звіт", data.optString("report", ""));
+        String[][] sections = {
+            {"checked","Що перевірено"}, {"confirmed","Підтверджено"},
+            {"unconfirmed","Не підтверджено"}, {"unresolved","Відкриті питання"}
+        };
+        for (String[] section : sections) {
+            JSONArray items = data.optJSONArray(section[0]);
+            if (items == null) continue;
+            StringJoiner lines = new StringJoiner("\n\n");
+            for (int i=0; i<items.length(); i++) lines.add("•  " + items.optString(i));
+            field(body, section[1], lines.toString());
+        }
+        String outcome = data.optString("outcome", "");
+        switch (outcome) {
+            case "new_information": outcome = "Знайдено нову інформацію"; break;
+            case "no_new_information": outcome = "Нових відомостей не знайдено"; break;
+            case "no_confirmation": outcome = "Підтвердження не знайдено"; break;
+            case "disproved": outcome = "Твердження спростовано"; break;
+            case "incomplete": outcome = "Дослідження неповне"; break;
+        }
+        field(body, "Результат", outcome);
+        JSONArray sources = data.optJSONArray("sources_examined");
+        if (sources != null) {
+            for (int i=0; i<sources.length(); i++) {
+                JSONObject source = sources.optJSONObject(i);
+                if (source != null) field(body, source.optString("title","Джерело"), source.optString("url"));
+                else field(body, "Джерело", sources.optString(i));
+            }
+        }
+        return true;
     }
 
     private void detail(LinearLayout body, Entry e) {
@@ -435,6 +480,7 @@ public final class MainActivity extends Activity {
         for (String[] pair : fields) {
             String value = e.get(pair[0]);
             if (value.isEmpty()) continue;
+            if (pair[0].equals("report") && report(body, value, e.get("summary"))) continue;
             if (value.startsWith("{") || value.startsWith("[")) {
                 try {
                     Object json = new org.json.JSONTokener(value).nextValue();
@@ -464,9 +510,11 @@ public final class MainActivity extends Activity {
             case "tasks": related(body,e,"runs"); break;
             case "runs": related(body,e,"sources"); break;
         }
-        Button raw = button("Усі поля запису", () -> {});
+        Button raw = new Button(this);
+        raw.setText("Усі поля запису");
+        raw.setTextColor(GREEN);
         raw.setOnClickListener(v -> {
-            raw.setVisibility(View.GONE);
+            v.setVisibility(View.GONE);
             try { field(body, "Дані API", e.data.toString(2)); }
             catch (JSONException ignored) { field(body, "Дані API", e.data.toString()); }
         });
