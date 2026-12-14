@@ -5,11 +5,17 @@ android {
     compileSdk 35
     ndkVersion '27.2.12479018'
     defaultConfig {
-        applicationId 'ua.bigbrick.watchtower'
+        applicationId 'ua.bigbrick.watchtower.stable'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.1'
+        versionCode providers.gradleProperty('watchtowerVersionCode').orElse('2').get().toInteger()
+        versionName "0.2.${versionCode}"
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix '.dev'
+            versionNameSuffix '-dev'
+        }
     }
     externalNativeBuild {
         cmake {

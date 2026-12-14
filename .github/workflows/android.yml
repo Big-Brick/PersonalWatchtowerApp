@@ -6,10 +6,18 @@ on:
 permissions:
   contents: read
 jobs:
-  debug:
+  android:
+    if: github.ref == 'refs/heads/master'
+    permissions:
+      contents: write
+    concurrency:
+      group: watchtower-android
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -20,9 +28,47 @@ jobs:
           cmake --build build/core
           ctest --test-dir build/core --output-on-failure
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
-      - run: ./gradlew :app:assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PersonalWatchtower-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+      - name: Build versioned APK
+        run: |
+          code=$((GITHUB_RUN_NUMBER + 1))
+          echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
+          ./gradlew :app:assembleRelease -PwatchtowerVersionCode="$code" --no-daemon
+      - name: Verify signing and package identity
+        env:
+          WATCHTOWER_ANDROID_SIGNING: ${{ secrets.WATCHTOWER_ANDROID_SIGNING }}
+        run: |
+          if [[ -z "$WATCHTOWER_ANDROID_SIGNING" ]]; then
+            echo "::notice::Release key is not configured. Testing signing with a disposable key only."
+            keytool -genkeypair -keystore "$RUNNER_TEMP/test.p12" -storetype PKCS12 \
+              -storepass changeit -alias watchtower -keyalg RSA -keysize 2048 -dname CN=Test -validity 2
+            openssl pkcs12 -in "$RUNNER_TEMP/test.p12" -passin pass:changeit -nodes |
+              openssl pkcs12 -export -name watchtower -passout pass: -out "$RUNNER_TEMP/fixture.p12"
+            export WATCHTOWER_ANDROID_SIGNING=$(base64 -w0 "$RUNNER_TEMP/fixture.p12")
+          else
+            echo "PUBLISH_ANDROID=true" >> "$GITHUB_ENV"
+          fi
+          bash scripts/sign-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/aapt" dump badging PersonalWatchtower.apk > "$RUNNER_TEMP/metadata"
+          grep -F "package: name='ua.bigbrick.watchtower.stable' versionCode='$VERSION_CODE'" "$RUNNER_TEMP/metadata"
+      - name: Publish a compatible update
+        if: env.PUBLISH_ANDROID == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          previous=$(gh release list --limit 100 --json tagName --jq '[.[] | .tagName | select(startswith("android-"))][0] // empty')
+          if [[ -n "$previous" ]]; then
+            gh release download "$previous" --pattern PersonalWatchtower.apk --dir "$RUNNER_TEMP/previous"
+            old="$RUNNER_TEMP/previous/PersonalWatchtower.apk"
+            fingerprint() {
+              "$tools/apksigner" verify --print-certs "$1" | grep 'certificate SHA-256 digest:'
+            }
+            old_cert=$(fingerprint "$old")
+            new_cert=$(fingerprint PersonalWatchtower.apk)
+            [[ "$old_cert" == "$new_cert" ]] || { echo "::error::Unexpected signing certificate"; exit 1; }
+            old_code=$("$tools/aapt" dump badging "$old" | sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p")
+            [[ "$old_code" =~ ^[0-9]+$ && "$VERSION_CODE" -gt "$old_code" ]] || exit 1
+          fi
+          gh release create "android-$VERSION_CODE" PersonalWatchtower.apk --target "$GITHUB_SHA" \
+            --title "Personal Watchtower 0.2.$VERSION_CODE" --notes "Android 8.0+ · $GITHUB_SHA" --latest

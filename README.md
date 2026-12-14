@@ -2,6 +2,24 @@
 
 Android 8.0+ reader and home-screen widget with a portable C++17 feed reader. The APK contains no account credentials.
 
+## Install and update
+
+Download [PersonalWatchtower.apk](https://github.com/Big-Brick/PersonalWatchtowerApp/releases/latest/download/PersonalWatchtower.apk) after the first signed release. Open the APK and choose Update on subsequent installs. Keep the app installed and retain its storage to preserve the encrypted device credentials.
+
+The original 0.1 debug APK was signed on a temporary runner. Install the stable app alongside it and connect once. Check the news feed and add the stable widget before retiring the old installation. The stable package is `ua.bigbrick.watchtower.stable`. Development builds use a separate `.dev` suffix.
+
+### One-time setup for the repository owner
+
+From a trusted checkout on Ubuntu with OpenSSL and GitHub CLI authenticated as the repository admin, run:
+
+```sh
+bash scripts/setup-signing.sh
+```
+
+This creates a private PKCS#12 file at `~/.config/personal-watchtower/android-release.p12` (or under XDG_CONFIG_HOME), saves it as the GitHub Actions secret `WATCHTOWER_ANDROID_SIGNING` and starts a build. Keep an encrypted backup of that file. The file itself has an empty password and contains the signing key. Anyone with it can sign updates. Restore the same file if the secret is ever lost.
+
+Every master build uses an increasing version code and publishes a public APK to GitHub Releases when the secret is configured. The workflow checks the previous release certificate and version before publishing. Keep the workflow name and file path stable for run numbering. Missing secrets trigger a disposable signing test without publishing an APK.
+
 ## Connect
 
 1. Open [Devices](https://personal-watchtower.bigbrick.chatgpt.site/devices) in your signed-in browser. Choose **Тільки читання** and issue credentials for this device.
@@ -12,6 +30,6 @@ The client only calls GET /api/client/v1/sync. Each refresh starts at cursor 0 a
 
 ## Build
 
-Open the repository root in Android Studio with JDK 17 or 21, Android SDK 35, NDK 27.2.12479018 and CMake 3.22.1. Run `./gradlew :app:assembleDebug` (Windows: `gradlew.bat :app:assembleDebug`). Output: `app/build/outputs/apk/debug/app-debug.apk`. The [Android workflow](https://github.com/Big-Brick/PersonalWatchtowerApp/actions/workflows/android.yml) also builds a debug APK. CI builds use temporary debug signing keys.
+Open the repository root in Android Studio with JDK 17 or 21, Android SDK 35, NDK 27.2.12479018 and CMake 3.22.1. Run `./gradlew :app:assembleDebug` (Windows: `gradlew.bat :app:assembleDebug`). Output: `app/build/outputs/apk/debug/app-debug.apk`. Use the signed release channel for updates.
 
 For the shared core alone run `cmake -S . -B build/core`, `cmake --build build/core`, then `ctest --test-dir build/core --output-on-failure`. CMake retrieves the checksum-pinned [nlohmann/json 3.11.3](https://github.com/nlohmann/json/tree/v3.11.3) header during the first configuration.
