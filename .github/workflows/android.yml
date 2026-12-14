@@ -19,7 +19,7 @@ jobs:
           cmake -S . -B build/core
           cmake --build build/core
           ctest --test-dir build/core --output-on-failure
-      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager' 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
       - run: ./gradlew :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
