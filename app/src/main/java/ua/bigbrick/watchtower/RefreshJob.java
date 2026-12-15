@@ -11,15 +11,20 @@ public final class RefreshJob extends JobService {
     private final Set<JobParameters> running = new HashSet<>();
 
     @Override public boolean onStartJob(JobParameters params) {
+        if (params.getJobId() == 421) {
+            CounterWidget.cancel(this);
+            CounterWidget.schedule(this);
+            return false;
+        }
         Credentials credentials = new Credentials(this);
         if (!credentials.connected()) return false;
         running.add(params);
         Client.IO.execute(() -> {
             try {
-                Client.Feed feed = new Client(credentials.read()).read();
+                Client.Feed feed = new Client(this, credentials.read()).read(null, true);
                 finish(params, feed, "");
             } catch (Exception e) {
-                finish(params, null, e instanceof Client.Denied ? "Перевір ключі" : "Немає даних");
+                finish(params, null, e instanceof Client.Denied ? "Перевір ключі" : "");
             }
         });
         return true;
@@ -28,7 +33,7 @@ public final class RefreshJob extends JobService {
     private void finish(JobParameters params, Client.Feed feed, String message) {
         new Handler(Looper.getMainLooper()).post(() -> {
             if (!running.remove(params)) return;
-            if (new Credentials(this).connected()) CounterWidget.display(this, feed, message);
+            if (new Credentials(this).connected() && (feed != null || !message.isEmpty())) CounterWidget.display(this, feed, message);
             jobFinished(params, false);
         });
     }

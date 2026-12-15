@@ -25,13 +25,19 @@ Every master build uses an increasing version code and publishes a public APK to
 ## Connect
 
 1. Open [Devices](https://personal-watchtower.bigbrick.chatgpt.site/devices) in your signed-in browser. Choose **Тільки читання** and issue credentials for this device.
-2. Paste the complete JSON into the app and tap **Підключити**. After a successful request only the encrypted credentials are saved, using Android Keystore.
-3. Add **Personal Watchtower** (4×1 cells) from the launcher widget picker. Existing widgets may need to be removed and re-added to adopt the new dimensions. Tap the widget to open the app. Use **Оновити** to reload the feed and both counters. Background updates are scheduled every 30 minutes, subject to network and Android power policies.
+2. Paste the complete JSON into the app and tap **Підключити**. After a successful request the credentials are encrypted using Android Keystore.
+3. Add **Personal Watchtower** (4×1 cells) from the launcher widget picker. Existing widgets may need to be removed and re-added to adopt the new dimensions. Tap the widget to open the app. Use **Оновити** to reload the feed and both counters. The widget displays the last successful sync time. Periodic polling is disabled. Push delivery is a separate future step.
 
-The client only calls GET /api/client/v1/sync. Each refresh starts at cursor 0 and traverses the full feed because v1 has no unread-only filter. The C++ core identifies unread news from active lines and standalone items, and counts pending actions including snoozed ones. The app indexes all returned records in memory for browsing, filtering, and navigation between related sections. The widget skips that index. Opening news leaves it unread. Data is held in memory only. The launcher displays the latest widget counters with the time of refresh. Disconnect clears local credentials. Revoke the device on the site to invalidate its key.
+## Offline reader
+
+The app and widget share a per-device SQLite database in Android private no-backup storage. Cached content is plaintext inside the app sandbox. Disconnect removes credentials and queues cache deletion. Revoke the device on the site to prevent future downloads. Revocation cannot erase data already downloaded onto an offline device.
+
+The first sync starts at zero. Opening or returning to the app, reconnecting while open, manual refresh and widget setup trigger GET /api/client/v1/sync?compact=1 with the last committed cursor. A failed offline refresh schedules a one-shot network job. The C++ core applies ordered changes, deletes and status patches in a single transaction with the cursor. On failure the previous snapshot remains readable. No news or action is modified on the server.
+
+**Ще → Кеш** controls retention by publication/start date (default 90 days). Only read news and read check bodies expire after a successful sync. Metadata, actions, news with pending actions including snoozed ones, unread content and other sections remain. Increasing retention or reverting to unread/pending retrieves missing bodies in batches from GET /api/client/v1/bodies. The limit does not cap total database size.
 
 ## Build
 
 Open the repository root in Android Studio with JDK 17 or 21, Android SDK 35, NDK 27.2.12479018 and CMake 3.22.1. Run `./gradlew :app:assembleDebug` (Windows: `gradlew.bat :app:assembleDebug`). Output: `app/build/outputs/apk/debug/app-debug.apk`. Use the signed release channel for updates.
 
-For the shared core alone run `cmake -S . -B build/core`, `cmake --build build/core`, then `ctest --test-dir build/core --output-on-failure`. CMake retrieves the checksum-pinned [nlohmann/json 3.11.3](https://github.com/nlohmann/json/tree/v3.11.3) header during the first configuration.
+For the shared core alone run `cmake -S . -B build/core`, `cmake --build build/core`, then `ctest --test-dir build/core --output-on-failure`. CMake retrieves the checksum-pinned [nlohmann/json 3.11.3](https://github.com/nlohmann/json/tree/v3.11.3) header and SQLite 3.50.4 amalgamation during the first configuration.

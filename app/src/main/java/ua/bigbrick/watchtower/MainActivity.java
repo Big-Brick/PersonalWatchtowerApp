@@ -32,7 +32,15 @@ public final class MainActivity extends Activity {
     private Screen current;
     private static final class Screen {
         final String type;
-        final Entry item, parent;
+        Entry item, parent;
+        boolean rebind(Catalog data) {
+            Entry detail = item == null ? null : data.find(item.type,item.key);
+            Entry owner = parent == null ? null : data.find(parent.type,parent.key);
+            if ((item != null && detail == null) || (parent != null && owner == null)) return false;
+            item = detail;
+            parent = owner;
+            return true;
+        }
         String query = "";
         int filter, scroll, limit = 25;
         Screen(String type, Entry item, Entry parent) {
@@ -57,8 +65,7 @@ public final class MainActivity extends Activity {
             return insets;
         });
         setContentView(root);
-        if (credentials.connected()) refresh(null);
-        else connect("");
+        if (!credentials.connected()) connect("");
         if (state == null) updater.check(false);
     }
 
@@ -79,7 +86,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (credentials.connected() && !loading) { current = null; refresh(null); }
+        if (credentials.connected() && catalog != null) select("news");
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -151,53 +158,165 @@ public final class MainActivity extends Activity {
         updateButton(body);
     }
 
+    private String message = "";
+    private TextView indicator;
+    private int session;
+    private boolean foreground, online, retryOnConnect;
+    private long shownCursor = -1;
+    private int shownDays = -1;
+    private final android.net.ConnectivityManager.NetworkCallback network =
+            new android.net.ConnectivityManager.NetworkCallback() {
+        @Override public void onLost(android.net.Network n) {
+            runOnUiThread(() -> {
+                online = false;
+                if (foreground && catalog != null) status("Офлайн · " + lastSync);
+            });
+        }
+        @Override public void onCapabilitiesChanged(android.net.Network n, android.net.NetworkCapabilities caps) {
+            boolean connected = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            runOnUiThread(() -> {
+                if (foreground && connected && !online && credentials.connected()) {
+                    if (loading) retryOnConnect = true;
+                    else refresh(null);
+                }
+                online = connected;
+            });
+        }
+    };
+
+    private boolean connected() {
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        android.net.NetworkCapabilities caps = manager.getNetworkCapabilities(manager.getActiveNetwork());
+        return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        foreground = true;
+        online = connected();
+        getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(network);
+        if (credentials.connected()) refresh(null);
+    }
+
+    @Override protected void onStop() {
+        foreground = false;
+        getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(network);
+        super.onStop();
+    }
+
+    private String lastSync = "";
+    private void status(String value) {
+        message = value;
+        if (indicator != null) indicator.setText(value);
+    }
+
+    private boolean stale(int id) {
+        return id != session || isDestroyed() || isFinishing();
+    }
+
+    private void show(Catalog snapshot, Client.Feed feed, boolean cached, int days) {
+        lastSync = "Синхронізовано " + Catalog.date(java.time.Instant.ofEpochMilli(feed.stamp).toString());
+        status(cached ? "Кеш · " + lastSync : lastSync);
+        CounterWidget.display(this, feed, "");
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (catalog != null && shownCursor == feed.cursor && shownDays == days) return;
+        shownCursor = feed.cursor;
+        shownDays = days;
+        catalog = snapshot;
+        if (current == null) {
+            select("news");
+            return;
+        }
+        current.scroll = page.getScrollY();
+        history.removeIf(screen -> !screen.rebind(snapshot));
+        if (!current.rebind(snapshot)) select(current.type);
+        else render();
+    }
+
     private void refresh(String input) {
         if (loading) return;
         loading = true;
-        history.clear();
-        catalog = null;
-        LinearLayout body = screen("Personal Watchtower", null, null);
-        body.addView(new ProgressBar(this));
-        body.addView(label("Завантажую дані…", 17, MUTED, false));
+        int id = session;
+        int days = Client.retention(this);
+        boolean initial = input == null && catalog == null;
+        if (catalog == null) {
+            LinearLayout body = screen("Personal Watchtower", null, null);
+            body.addView(new ProgressBar(this));
+            body.addView(label("Завантажую дані…", 17, MUTED, false));
+        } else status("Оновлення… · " + lastSync);
         Client.IO.execute(() -> {
             try {
                 String access = input == null ? credentials.read() : input;
+                Client client = new Client(this, access);
+                if (initial) {
+                    Catalog local = new Catalog();
+                    Client.Feed stored = client.read(local,false);
+                    if (stored != null) runOnUiThread(() -> {
+                        if (!stale(id)) show(local,stored,true,-1);
+                    });
+                }
+                if (!connected()) throw new java.net.UnknownHostException();
                 Catalog snapshot = new Catalog();
-                Client.Feed result = new Client(access).readCatalog(snapshot);
+                Client.Feed result = client.read(snapshot,true);
                 if (input != null) credentials.save(access);
                 runOnUiThread(() -> {
-                    CounterWidget.schedule(this);
-                    CounterWidget.display(this, result, "");
-                    if (isDestroyed() || isFinishing()) return;
-                    loading = false;
-                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                    catalog = snapshot;
-                    select(current == null ? "news" : current.type);
+                    if (stale(id)) return;
+                    loading = retryOnConnect = false;
+                    CounterWidget.cancel(this);
+                    show(snapshot,result,false,days);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    if (isDestroyed() || isFinishing()) return;
+                    if (stale(id)) return;
                     loading = false;
-                    String reason = e instanceof Client.Denied ? "Доступ відхилено. Перевір ключі пристрою."
-                            : e instanceof JSONException ? "Перевір формат JSON із ключами."
-                            : "Не вдалося отримати дані. Перевір з’єднання й повтори спробу.";
-                    if (input != null) connect(reason);
+                    boolean denied = e instanceof Client.Denied;
+                    boolean offline = !connected();
+                    String reason = denied ? "Доступ відхилено. Перевір ключі пристрою."
+                            : input != null && e instanceof JSONException ? "Перевір формат JSON із ключами."
+                            : offline ? "Немає мережі. Для першої синхронізації потрібен інтернет."
+                            : "Не вдалося оновити дані. Повтори спробу.";
+                    if (input != null) { connect(reason); return; }
+                    if (offline) CounterWidget.schedule(this);
+                    if (catalog != null) status((offline ? "Офлайн" : reason) + " · " + lastSync);
                     else {
-                        CounterWidget.display(this, null, "Немає даних");
                         LinearLayout retry = screen("Personal Watchtower", null, null);
                         retry.addView(label(reason, 17, DARK, false));
                         retry.addView(button("Повторити", () -> refresh(null)));
                         updateButton(retry);
                         retry.addView(button("Від’єднати пристрій локально", this::disconnect));
                     }
+                    if (retryOnConnect && !offline && !denied && foreground) {
+                        retryOnConnect = false;
+                        refresh(null);
+                    }
                 });
             }
         });
     }
 
+    private void chooseRetention() {
+        if (loading) {
+            Toast.makeText(this, "Дочекайся завершення синхронізації", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int[] limits = {7,30,90,180,365,0};
+        String[] names = {"7 днів","30 днів","90 днів","180 днів","365 днів","Без обмежень"};
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Зберігати тексти прочитаних новин і перевірок")
+            .setItems(names, (dialog, which) -> {
+                getSharedPreferences("cache",0).edit().putInt("days",limits[which]).apply();
+                shownDays = -1;
+                render();
+                refresh(null);
+            }).show();
+    }
+
     private void disconnect() {
         current = null;
+        session++;
+        loading = retryOnConnect = false;
         credentials.clear();
+        Client.IO.execute(() -> Client.clear(getApplicationContext()));
         CounterWidget.cancel(this);
         CounterWidget.display(this, null, "Підключити");
         connect("");
@@ -230,6 +349,8 @@ public final class MainActivity extends Activity {
         boolean nested = !history.isEmpty();
         LinearLayout body = screen(nested ? Catalog.sections.get(current.type) : "Personal Watchtower",
                 nested ? "Назад" : "Оновити", nested ? this::onBackPressed : () -> refresh(null));
+        indicator = label(message, 12, MUTED, false);
+        body.addView(indicator);
         if (current.item != null) detail(body, current.item);
         else if (current.type.equals("more")) menu(body);
         else list(body);
@@ -257,6 +378,9 @@ public final class MainActivity extends Activity {
     }
 
     private void menu(LinearLayout body) {
+        int days = Client.retention(this);
+        body.addView(button("Кеш · " + (days == 0 ? "без обмежень" : days + " днів"), this::chooseRetention));
+        body.addView(label("Після синхронізації старі прочитані новини й перевірки залишаються без повного тексту. Непрочитані записи та новини з активними діями зберігаються повністю.", 14, MUTED, false));
         for (String type : Catalog.sections.keySet()) {
             if (type.equals("instructions")) body.addView(label("Моніторинг", 21, DARK, true));
             if (type.equals("jobs")) body.addView(label("Система", 21, DARK, true));
@@ -484,6 +608,10 @@ public final class MainActivity extends Activity {
         if (!catalog.status(e).isEmpty()) body.addView(label(catalog.status(e), 14, GREEN, true));
         body.addView(label(catalog.title(e), 23, DARK, true));
         if (!catalog.time(e).isEmpty()) body.addView(label(Catalog.date(catalog.time(e)), 14, MUTED, false));
+        if (e.is("_evicted")) {
+            body.addView(label("Текст поза терміном зберігання. Збільш термін у налаштуваннях кешу, щоб завантажити його знову.", 15, MUTED, false));
+            body.addView(button("Змінити термін зберігання", this::chooseRetention));
+        }
         if (e.type.equals("workers")) field(body, "Графік", Catalog.schedule(e));
         if (e.type.equals("results")) {
             Entry read = catalog.find("result_reads", e.key);

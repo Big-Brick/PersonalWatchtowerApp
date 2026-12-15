@@ -9,7 +9,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.widget.RemoteViews;
-import java.time.LocalTime;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 
 public final class CounterWidget extends AppWidgetProvider {
@@ -21,23 +22,30 @@ public final class CounterWidget extends AppWidgetProvider {
             display(context, null, "Підключити");
             return;
         }
-        display(context, null, "Оновлення…");
-        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        scheduler.schedule(job(context, REFRESH).build());
-        schedule(context);
-    }
-
-    private static JobInfo.Builder job(Context context, int id) {
-        return new JobInfo.Builder(id, new ComponentName(context, RefreshJob.class))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
+        cancel(context);
+        PendingResult pending = goAsync();
+        Client.IO.execute(() -> {
+            try {
+                Credentials credentials = new Credentials(context);
+                Client.Feed cached = new Client(context, credentials.read()).read(null, false);
+                if (credentials.connected()) {
+                    display(context, cached, "Оновлення…");
+                    schedule(context);
+                }
+            } catch (Exception ignored) {
+                if (new Credentials(context).connected()) schedule(context);
+            } finally {
+                pending.finish();
+            }
+        });
     }
 
     static void schedule(Context context) {
-        ComponentName provider = new ComponentName(context, CounterWidget.class);
-        if (AppWidgetManager.getInstance(context).getAppWidgetIds(provider).length == 0) return;
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (scheduler.getPendingJob(PERIODIC) == null)
-            scheduler.schedule(job(context, PERIODIC).setPeriodic(30 * 60 * 1000L).build());
+        scheduler.cancel(PERIODIC);
+        if (scheduler.getPendingJob(REFRESH) == null)
+            scheduler.schedule(new JobInfo.Builder(REFRESH, new ComponentName(context, RefreshJob.class))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
     }
 
     @Override public void onDisabled(Context context) { cancel(context); }
@@ -53,7 +61,8 @@ public final class CounterWidget extends AppWidgetProvider {
         views.setTextViewText(R.id.news, feed == null ? "—" : Integer.toString(feed.news.length()));
         views.setTextViewText(R.id.actions, feed == null ? "—" : Integer.toString(feed.pending));
         views.setTextViewText(R.id.status, feed == null ? status :
-                LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")));
+                Instant.ofEpochMilli(feed.stamp).atZone(ZoneId.systemDefault())
+                        .format(DateTimeFormatter.ofPattern("dd.MM HH:mm")));
         Intent open = new Intent(context, MainActivity.class);
         views.setOnClickPendingIntent(R.id.widget, PendingIntent.getActivity(context, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
