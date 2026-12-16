@@ -38,6 +38,7 @@ final class Client {
     }
 
     static void clear(Context context) {
+        ReminderAlarms.clear(context);
         File[] files = context.getNoBackupFilesDir().listFiles();
         if (files != null) for (File file : files)
             if (file.getName().startsWith("tower-")) file.delete();
@@ -50,6 +51,7 @@ final class Client {
     static final class Denied extends IOException {}
     static final class Feed {
         final JSONArray news;
+        int soon, deadlines;
         final int pending, queued, conflicts;
         final long stamp, cursor;
         Feed(JSONObject result) throws JSONException {
@@ -66,9 +68,9 @@ final class Client {
             throws IOException, JSONException;
 
     Feed read(Catalog target, boolean sync) throws Exception {
-        catalog = target;
+        catalog = target == null ? new Catalog() : target;
         try {
-            byte[] data = load(path,sync,target != null,retention(context),System.currentTimeMillis());
+            byte[] data = load(path,sync,true,retention(context),System.currentTimeMillis());
             if (data == null) return null;
             JSONObject result = new JSONObject(new String(data, StandardCharsets.UTF_8));
             Feed feed = new Feed(result);
@@ -76,6 +78,7 @@ final class Client {
                 target.index(feed.news);
                 target.scheduleGroups = result.getJSONObject("schedule");
             }
+            ReminderAlarms.refresh(context,catalog,feed);
             return feed;
         } finally {
             catalog = null;
@@ -88,7 +91,7 @@ final class Client {
 
     private native void queue(byte[] path, byte[] operation) throws IOException;
 
-    private static String iso(long millis) {
+    static String iso(long millis) {
         return new java.time.format.DateTimeFormatterBuilder().appendInstant(3).toFormatter()
                 .format(java.time.Instant.ofEpochMilli(millis));
     }
@@ -98,18 +101,16 @@ final class Client {
                 .put("kind", kind).put("key", key).put("at", iso(at));
     }
 
-    void mark(String kind, String key, long at) throws Exception {
-        queue(path, operation(kind,key,at).toString().getBytes(StandardCharsets.UTF_8));
+    void mark(String kind, Catalog.Entry entry, long at) throws Exception {
+        JSONObject op = operation(kind,entry.key,at);
+        if ("finish".equals(kind)) op.put("due",entry.get("next_at"));
+        if ("task".equals(kind)) op.put("revision",entry.data.getInt("revision"));
+        queue(path,op.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    boolean snooze(String key, long until, long cursor) throws Exception {
-        JSONObject op = operation("snooze",key,System.currentTimeMillis())
-                .put("until",iso(until)).put("cursor",cursor);
-        JSONObject reply = new JSONObject(new String(post(op.toString().getBytes(StandardCharsets.UTF_8)),
+    JSONObject command(JSONObject data) throws Exception {
+        return new JSONObject(new String(request("notes",data.toString().getBytes(StandardCharsets.UTF_8)),
                 StandardCharsets.UTF_8));
-        if (!reply.getString("operation_id").equals(op.getString("operation_id")))
-            throw new IOException("Unexpected receipt");
-        return "accepted".equals(reply.getString("outcome"));
     }
 
     private byte[] post(byte[] payload) throws IOException {

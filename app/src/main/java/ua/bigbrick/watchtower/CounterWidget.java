@@ -62,12 +62,15 @@ public final class CounterWidget extends AppWidgetProvider {
     static void display(Context context, Client.Feed feed, String status) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget);
         views.setTextViewText(R.id.news, feed == null ? "—" : Integer.toString(feed.news.length()));
-        views.setTextViewText(R.id.actions, feed == null ? "—" : Integer.toString(feed.pending));
+        views.setTextViewText(R.id.deadlines, feed == null ? "—" : feed.soon + "/" + feed.deadlines);
         views.setTextViewText(R.id.status, feed == null ? status :
                 Instant.ofEpochMilli(feed.stamp).atZone(ZoneId.systemDefault())
                         .format(DateTimeFormatter.ofPattern("dd.MM HH:mm")));
         Intent open = new Intent(context, MainActivity.class);
         views.setOnClickPendingIntent(R.id.widget, PendingIntent.getActivity(context, 0, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        Intent deadlines = new Intent(context, MainActivity.class).putExtra("deadlines",true);
+        views.setOnClickPendingIntent(R.id.deadline_panel, PendingIntent.getActivity(context,1,deadlines,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         AppWidgetManager.getInstance(context).updateAppWidget(
                 new ComponentName(context, CounterWidget.class), views);

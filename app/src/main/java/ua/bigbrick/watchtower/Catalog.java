@@ -12,7 +12,7 @@ final class Catalog {
     static final Map<String, String> sections = new LinkedHashMap<>();
     static {
         sections.put("news", "Новини");
-        sections.put("actions", "Дії");
+        sections.put("notes", "Нотатки");
         sections.put("lines", "Лінії");
         sections.put("instructions", "Інструкції");
         sections.put("workers", "Воркери");
@@ -133,15 +133,6 @@ final class Catalog {
         } catch (JSONException ignored) { return entry.get("schedule"); }
     }
 
-    static String priority(Entry e) {
-        int level = Arrays.asList("Low","Normal","High","Critical").indexOf(e.get("base_criticality"));
-        try {
-            long left = Instant.parse(e.get("deadline")).toEpochMilli() - System.currentTimeMillis();
-            level += left <= 0 ? 3 : left <= 86400000L ? 2 : left <= 604800000L ? 1 : 0;
-        } catch (java.time.DateTimeException ignored) {}
-        return new String[]{"Низька","Звичайна","Висока","Критична"}[Math.max(0,Math.min(3,level))];
-    }
-
     String title(Entry e) {
         String title = e.first("title","instruction_title","text","key","entity","url");
         if (e.type.equals("workers")) {
@@ -159,7 +150,6 @@ final class Catalog {
     }
 
     static boolean snoozed(Entry e) {
-        if (!"pending".equals(e.get("state"))) return false;
         try { return Instant.parse(e.get("snoozed_until")).isAfter(Instant.now()); }
         catch (java.time.DateTimeException ignored) { return false; }
     }
@@ -169,11 +159,7 @@ final class Catalog {
             case "news": return e.get("read_at").isEmpty() ? "Непрочитано" : "Прочитано";
             case "lines": return e.is("archived") ? "Архів" : e.get("category");
             case "workers": return e.is("enabled") ? "Увімкнено" : "Вимкнено";
-            case "actions":
-                if ("completed".equals(e.get("state"))) return "Виконано";
-                if ("dismissed".equals(e.get("state"))) return "Відхилено";
-                if (snoozed(e)) return "Відкладено до " + date(e.get("snoozed_until")) + " · " + priority(e);
-                return "До виконання · " + priority(e);
+            case "notes": return ("agent".equals(e.get("origin")) ? "Агент" : "Моя") + (e.is("archived") ? " · Архів" : "");
             case "results": return (unread(e) ? "Непрочитано · " : "") + e.get("status");
             default: return e.first("state","status","phase","classification");
         }
@@ -181,7 +167,6 @@ final class Catalog {
 
     String summary(Entry e) {
         if (e.type.equals("workers")) return schedule(e);
-        if (e.type.equals("actions") && !e.get("deadline").isEmpty()) return "До " + date(e.get("deadline"));
         return e.first("summary","description","content","value","error","last_error","url","run_status");
     }
 }

@@ -21,16 +21,16 @@ import android.text.TextWatcher;
 import ua.bigbrick.watchtower.Catalog.Entry;
 
 public final class MainActivity extends Activity {
-    private static final int DARK = 0xff102e37;
-    private static final int GREEN = 0xff006b5d;
-    private static final int MUTED = 0xff526671;
+    static final int DARK = 0xff102e37;
+    static final int GREEN = 0xff006b5d;
+    static final int MUTED = 0xff526671;
     private Credentials credentials;
     private AppUpdater updater;
     private LinearLayout root;
-    private Catalog catalog;
+    Catalog catalog;
     private final Deque<Screen> history = new ArrayDeque<>();
-    private Screen current;
-    private static final class Screen {
+    Screen current;
+    static final class Screen {
         final String type;
         Entry item, parent;
         // Keep the opened body visible even if marking an old item as read
@@ -47,6 +47,8 @@ public final class MainActivity extends Activity {
             return true;
         }
         String query = "";
+        final Set<String> tags = new HashSet<>();
+        int origin;
         int filter, scroll, limit = 25;
         Screen(String type, Entry item, Entry parent) {
             this.type = type;
@@ -92,18 +94,74 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (credentials.connected() && catalog != null) select("news");
+        setIntent(intent);
+        if (credentials.connected() && catalog != null && !openTarget()) select("news");
     }
 
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private final Notes notes = new Notes(this);
+    private String afterSave;
+    private boolean openTarget() {
+        Intent i = getIntent();
+        String key = afterSave != null ? afterSave : i.getStringExtra("note");
+        if (key == null && !i.getBooleanExtra("deadlines",false)) return false;
+        Entry note = key == null ? null : catalog.find("notes",key);
+        if (key != null && note == null && loading) return false;
+        afterSave = null;
+        setIntent(new Intent(this,MainActivity.class));
+        select("notes");
+        if (key == null) { current.filter=2; render(); }
+        if (note != null) {
+            push(new Screen("notes",note,null));
+            String delay = i.getStringExtra("delay");
+            Entry r = delay==null ? null : catalog.find("reminders",delay);
+            if (r!=null && r.get("note_id").equals(note.key) && r.get("next_at").equals(i.getStringExtra("due")))
+                chooseSnooze(r);
+        }
+        return true;
+    }
 
-    private LinearLayout column() {
+    boolean writeNote(JSONObject cmd, Runnable saved) {
+        if (!connected() || loading) {
+            notifyUser(loading ? "Дочекайся синхронізації." : "Для цієї зміни потрібен інтернет.");
+            return false;
+        }
+        int id=session;
+        loading=true;
+        status("Зберігаю…");
+        Client.IO.execute(()->{
+            try {
+                JSONObject response=new Client(this,credentials.read()).command(cmd);
+                runOnUiThread(()->{
+                    if (stale(id)) return;
+                    loading=false;
+                    if ("accepted".equals(response.optString("outcome","accepted"))) {
+                        if ("save".equals(cmd.optString("op")) && !cmd.has("id")) afterSave=response.optString("id");
+                        if (saved!=null) saved.run();
+                    } else notifyUser("Запис уже змінився. Перевір оновлені дані.");
+                    refresh(null);
+                });
+            } catch (Exception error) {
+                runOnUiThread(()->{
+                    if (stale(id)) return;
+                    loading=false;
+                    status(lastSync);
+                    notifyUser("HTTP 409".equals(error.getMessage()) ? "Дані змінилися. Онови запис перед редагуванням."
+                        : "Сайт не підтвердив зміну. Перевір дані та підключення.");
+                });
+            }
+        });
+        return true;
+    }
+
+    int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    LinearLayout column() {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         return layout;
     }
 
-    private TextView label(String text, int size, int color, boolean bold) {
+    TextView label(String text, int size, int color, boolean bold) {
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextColor(color);
@@ -113,7 +171,7 @@ public final class MainActivity extends Activity {
         return view;
     }
 
-    private Button button(String title, Runnable action) {
+    Button button(String title, Runnable action) {
         Button button = new Button(this);
         button.setText(title);
         button.setAllCaps(false);
@@ -190,7 +248,7 @@ public final class MainActivity extends Activity {
         }
     };
 
-    private boolean connected() {
+    boolean connected() {
         android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
         android.net.NetworkCapabilities caps = manager.getNetworkCapabilities(manager.getActiveNetwork());
         return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
@@ -230,10 +288,12 @@ public final class MainActivity extends Activity {
         CounterWidget.display(this, feed, "");
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         if (!marksChanged && catalog != null && shownCursor == feed.cursor && shownDays == days
-                && current != null && !"actions".equals(current.type) && !"schedule".equals(current.type)) return;
+                && current != null && afterSave==null && !"notes".equals(current.type) && !"schedule".equals(current.type)) return;
         shownCursor = feed.cursor;
         shownDays = days;
         catalog = snapshot;
+        notes.permission();
+        if (openTarget()) return;
         if (current == null) {
             select("news");
             return;
@@ -349,7 +409,7 @@ public final class MainActivity extends Activity {
         render();
     }
 
-    private void push(Screen next) {
+    void push(Screen next) {
         current.scroll = page.getScrollY();
         history.push(current);
         current = next;
@@ -368,13 +428,14 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void render() {
+    void render() {
         boolean nested = !history.isEmpty();
         LinearLayout body = screen(nested ? Catalog.sections.get(current.type) : "Personal Watchtower",
                 nested ? "Назад" : "Оновити", nested ? this::onBackPressed : () -> refresh(null));
         indicator = label(message, 12, MUTED, false);
         body.addView(indicator);
-        if (current.item != null) detail(body, current.item);
+        if (current.type.equals("notes")) notes.render(body);
+        else if (current.item != null) detail(body, current.item);
         else if (current.type.equals("more")) menu(body);
         else if (current.type.equals("schedule")) schedule(body);
         else list(body);
@@ -386,7 +447,7 @@ public final class MainActivity extends Activity {
 
     private void navigation() {
         LinearLayout nav = new LinearLayout(this);
-        for (String type : new String[]{"news","actions","lines","schedule","more"}) {
+        for (String type : new String[]{"news","notes","lines","schedule","more"}) {
             String name = type.equals("schedule") ? "Розклад" : Catalog.sections.getOrDefault(type, "Ще");
             Button tab = button(name, () -> select(type));
             tab.setTextSize(13);
@@ -394,7 +455,7 @@ public final class MainActivity extends Activity {
             tab.setMinimumWidth(0);
             tab.setPadding(0, dp(8), 0, dp(8));
             boolean active = current.type.equals(type) || (type.equals("more") &&
-                    !Arrays.asList("news","actions","lines","schedule").contains(current.type));
+                    !Arrays.asList("news","notes","lines","schedule").contains(current.type));
             tab.setTextColor(active ? 0xff75edcc : 0xffdcebe9);
             tab.setBackgroundColor(active ? 0xff20484f : DARK);
             nav.addView(tab, new LinearLayout.LayoutParams(0, -2, 1));
@@ -506,12 +567,13 @@ public final class MainActivity extends Activity {
     private void menu(LinearLayout body) {
         int days = Client.retention(this);
         body.addView(button("Кеш · " + (days == 0 ? "без обмежень" : days + " днів"), this::chooseRetention));
-        body.addView(label("Після синхронізації старі прочитані новини й перевірки залишаються без повного тексту. Непрочитані записи та новини з активними діями зберігаються повністю.", 14, MUTED, false));
+        body.addView(label("Після синхронізації старі прочитані новини й перевірки залишаються без повного тексту. Непрочитані записи та новини з активними нотатками зберігаються повністю.", 14, MUTED, false));
+        notes.settings(body);
         for (String type : Catalog.sections.keySet()) {
             if (type.equals("instructions")) body.addView(label("Моніторинг", 21, DARK, true));
             if (type.equals("jobs")) body.addView(label("Система", 21, DARK, true));
             if (type.equals("tasks")) body.addView(label("Архів", 21, DARK, true));
-            if (Arrays.asList("news","actions","lines").contains(type)) continue;
+            if (Arrays.asList("news","notes","lines").contains(type)) continue;
             Button link = button(Catalog.sections.get(type) + "  ·  " + catalog.rows(type).size(),
                     () -> push(new Screen(type, null, null)));
             link.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -528,7 +590,6 @@ public final class MainActivity extends Activity {
     private static String[] filters(String type) {
         switch (type) {
             case "news": case "results": return new String[]{"Непрочитані","Прочитані","Усі"};
-            case "actions": return new String[]{"До виконання","Відкладені","Виконані","Відхилені","Усі"};
             case "lines": return new String[]{"Активні","Архів","Усі"};
             case "workers": return new String[]{"Увімкнені","Вимкнені","Усі"};
             default: return new String[0];
@@ -541,9 +602,6 @@ public final class MainActivity extends Activity {
         switch (e.type) {
             case "news": return filter == 0 ? catalog.unread(e) : !e.get("read_at").isEmpty();
             case "results": return catalog.unread(e) == (filter == 0);
-            case "actions":
-                if (filter < 2) return "pending".equals(e.get("state")) && Catalog.snoozed(e) == (filter == 1);
-                return e.get("state").equals(filter == 2 ? "completed" : "dismissed");
             case "lines": return e.is("archived") == (filter == 1);
             case "workers": return e.is("enabled") == (filter == 0);
             default: return true;
@@ -602,8 +660,6 @@ public final class MainActivity extends Activity {
         for (Entry e : catalog.rows(type))
             if (belongs(e, current.parent) && matches(e)) entries.add(e);
         entries.sort(Comparator.comparing(catalog::time).reversed());
-        if (type.equals("actions")) entries.sort(Comparator.comparing(e ->
-                e.get("deadline").isEmpty() ? "~" : e.get("deadline")));
         Runnable redraw = () -> {
             cards.removeAllViews();
             int count = 0;
@@ -671,7 +727,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void card(LinearLayout parent, Entry e) {
+    void card(LinearLayout parent, Entry e) {
         LinearLayout card = column();
         GradientDrawable background = new GradientDrawable();
         background.setColor(0xffffffff);
@@ -705,7 +761,7 @@ public final class MainActivity extends Activity {
         parent.addView(card, params);
     }
 
-    private void field(LinearLayout body, String caption, String value) {
+    void field(LinearLayout body, String caption, String value) {
         if (value.isEmpty()) return;
         TextView name = label(caption, 14, GREEN, true);
         name.setPadding(0, dp(16), 0, 0);
@@ -717,6 +773,7 @@ public final class MainActivity extends Activity {
             text.setLinkTextColor(GREEN);
         }
         text.setTextIsSelectable(true);
+        if ("Текст".equals(caption) && "news".equals(current.type)) notes.selection(text,current.item);
         body.addView(text);
     }
 
@@ -774,7 +831,7 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    private void notifyUser(String text) {
+    void notifyUser(String text) {
         Toast.makeText(this,text,Toast.LENGTH_LONG).show();
     }
 
@@ -785,7 +842,7 @@ public final class MainActivity extends Activity {
             change(entry,"read",0,shownCursor);
     }
 
-    private void change(Entry entry, String kind, long until, long cursor) {
+    void change(Entry entry, String kind, long until, long cursor) {
         // Reads can arrive while cached news is visible during sync. Client.IO
         // serializes them after the refresh and preserves the original tap time.
         boolean read = kind.equals("read");
@@ -799,24 +856,17 @@ public final class MainActivity extends Activity {
             notifyUser(until <= at ? "Вибери час у майбутньому." : "Для відкладання потрібен інтернет.");
             return;
         }
+        if (snooze) {
+            writeNote(Notes.json("op","delay","id",entry.key,"due",entry.get("next_at"),"until",Client.iso(until)),null);
+            return;
+        }
         int id = session;
         if (!read) loading = true;
         status(snooze ? "Відкладаю дію…" : "Зберігаю позначку…");
         Client.IO.execute(() -> {
             try {
                 Client client = new Client(this,credentials.read());
-                if (snooze) {
-                    boolean accepted = client.snooze(entry.key,until,cursor);
-                    runOnUiThread(() -> {
-                        if (stale(id)) return;
-                        loading = false;
-                        notifyUser(accepted ? "Відкладено до " + Catalog.date(java.time.Instant.ofEpochMilli(until).toString())
-                                : "Дія вже змінилася на сайті. Перевір її стан.");
-                        refresh(null);
-                    });
-                    return;
-                }
-                client.mark(kind,entry.key,at);
+                client.mark(kind,entry,at);
                 Catalog local = new Catalog();
                 Client.Feed feed = client.read(local,false);
                 runOnUiThread(() -> {
@@ -850,7 +900,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void chooseSnooze(Entry entry) {
+    void chooseSnooze(Entry entry) {
         if (!connected()) {
             notifyUser("Для відкладання потрібен інтернет.");
             return;
@@ -858,7 +908,7 @@ public final class MainActivity extends Activity {
         long cursor = shownCursor;
         java.time.ZoneId zone = Catalog.KYIV;
         String[] options = {"На годину", "На 3 години", "До завтра, 09:00", "Вибрати дату й час…"};
-        new android.app.AlertDialog.Builder(this).setTitle("Відкласти дію · час Києва")
+        new android.app.AlertDialog.Builder(this).setTitle("Відкласти нагадування · час Києва")
             .setItems(options, (dialog, which) -> {
                 java.time.ZonedDateTime now = java.time.ZonedDateTime.now(zone);
                 if (which < 3) {
@@ -888,12 +938,7 @@ public final class MainActivity extends Activity {
         } else if ("news".equals(e.type) && e.get("read_at").isEmpty()) {
             if (savingReads.contains(e.key)) body.addView(label("Зберігаю позначку…",14,GREEN,false));
             else body.addView(button("Позначити прочитаною", () -> markRead(e)));
-        } else if ("actions".equals(e.type) && "pending".equals(e.get("state"))) {
-            LinearLayout row = new LinearLayout(this);
-            row.addView(button("Виконано", () -> change(e,"complete",0,shownCursor)),
-                    new LinearLayout.LayoutParams(0,-2,1));
-            row.addView(button("Відкласти…", () -> chooseSnooze(e)),new LinearLayout.LayoutParams(0,-2,1));
-            body.addView(row);
+
         }
     }
 
@@ -949,10 +994,10 @@ public final class MainActivity extends Activity {
         link(body, catalog.find("tasks", e.get("task_id")));
         link(body, catalog.find("runs", e.get("run_id")));
         switch (e.type) {
-            case "lines": related(body,e,"instructions","workers","results","news","actions","facts","links","jobs"); break;
-            case "news": related(body,e,"actions","facts","links"); break;
+            case "lines": related(body,e,"instructions","workers","results","news","facts","links","jobs"); break;
+            case "news": notes.news(body,e); related(body,e,"facts","links"); break;
             case "instructions": related(body,e,"workers","results","instruction_versions","jobs"); break;
-            case "workers": related(body,e,"results","jobs","dispatches","worker_automations"); break;
+            case "workers": notes.policy(body,e); related(body,e,"results","jobs","dispatches","worker_automations"); break;
             case "results": related(body,e,"news","invocations"); link(body,catalog.find("executions",e.key)); break;
             case "jobs": related(body,e,"executions","dispatches"); break;
             case "tasks": related(body,e,"runs"); break;

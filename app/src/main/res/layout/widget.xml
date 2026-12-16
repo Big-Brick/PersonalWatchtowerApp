@@ -6,20 +6,20 @@
     <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
         android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.25">
         <TextView android:id="@+id/news" android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:text="—" android:textSize="21sp" android:textStyle="bold" android:textColor="#75EDCC"/>
+            android:text="—" android:textSize="19sp" android:textStyle="bold" android:textColor="#75EDCC"/>
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:layout_marginStart="4dp" android:text="Новини" android:textColor="#F2FAF9" android:textSize="12sp"
             android:maxLines="1"/>
     </LinearLayout>
     <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
-        android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.9">
-        <TextView android:id="@+id/actions" android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:text="—" android:textSize="21sp" android:textStyle="bold" android:textColor="#FFD38A"/>
+        android:layout_width="0dp" android:layout_height="match_parent" android:id="@+id/deadline_panel" android:layout_weight="1.65">
+        <TextView android:id="@+id/deadlines" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="—" android:textSize="18sp" android:textStyle="bold" android:textColor="#FFD38A"/>
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:layout_marginStart="4dp" android:text="Дії" android:textColor="#F2FAF9" android:textSize="12sp"
+            android:layout_marginStart="4dp" android:text="Дедлайни" android:textColor="#F2FAF9" android:textSize="12sp"
             android:maxLines="1"/>
     </LinearLayout>
-    <TextView android:id="@+id/status" android:layout_width="0dp" android:layout_weight="1"
+    <TextView android:id="@+id/status" android:layout_width="0dp" android:layout_weight="0.8"
         android:layout_height="wrap_content" android:gravity="end|center_vertical"
         android:textColor="#B3CDD0" android:textSize="11sp" android:maxLines="2" android:ellipsize="end"/>
 </LinearLayout>

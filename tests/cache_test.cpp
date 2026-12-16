@@ -157,6 +157,19 @@ int main() {
         assert(cache.snapshot().find("\"queued\":0")!=std::string::npos);
         try { cache.enqueue(R"({"operation_id":"x","kind":"read","key":"missing","at":"now"})"); return 6; }
         catch (const std::runtime_error&) {}
+        cache.sync([](auto url,auto){
+            assert(url.find("notes=1")!=std::string::npos);
+            return R"({"cursor":6,"more":false,"changes":[
+              {"seq":5,"entity":"notes","key":"n","deleted":0,"record":{"archived":0,"task":1,"revision":1}},
+              {"seq":6,"entity":"reminders","key":"r","deleted":0,"record":{"next_at":"2030-01-01","note_id":"n"}}
+            ]})";
+        },0,5);
+        cache.enqueue(R"({"operation_id":"f","kind":"finish","key":"r","at":"now","due":"2030-01-01"})");
+        cache.enqueue(R"({"operation_id":"t","kind":"task","key":"n","at":"now","revision":1})");
+        std::string view;
+        cache.snapshot([&](auto page){ view+=page; });
+        assert(view.find("\"next_at\":null")!=std::string::npos);
+        assert(view.find("\"completed_at\":\"now\"")!=std::string::npos);
     }
     std::remove(path);
 }

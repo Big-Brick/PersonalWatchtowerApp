@@ -99,6 +99,9 @@ void retain(sqlite3* db, int days, const Fetch& fetch) {
     run(db, R"sql(
         CREATE TEMP TABLE IF NOT EXISTS protected_news(id TEXT PRIMARY KEY);
         DELETE FROM protected_news;
+        INSERT OR IGNORE INTO protected_news SELECT json_extract(x.data,'$.news_id')
+          FROM records x JOIN records n ON n.entity='notes' AND n.id=json_extract(x.data,'$.note_id')
+          WHERE x.entity='note_news' AND json_extract(n.data,'$.archived')=0;
         INSERT OR IGNORE INTO protected_news SELECT json_extract(data,'$.news_id')
           FROM records WHERE entity='actions' AND json_extract(data,'$.state')='pending';
     )sql");
@@ -231,15 +234,20 @@ void Cache::enqueue(const std::string& operation) {
     auto op = Json::parse(operation);
     auto key = op.at("key").get<std::string>();
     bool news = op.at("kind")=="read";
-    check(news || op.at("kind")=="complete");
+    bool finish = op.at("kind")=="finish", task = op.at("kind")=="task";
+    check(news || finish || task || op.at("kind")=="complete");
     check(!op.at("operation_id").get<std::string>().empty() && !op.at("at").get<std::string>().empty());
     Statement queue(db, R"sql(
         INSERT OR IGNORE INTO outbox SELECT entity,id,? FROM records WHERE entity=? AND id=?
           AND ((entity='news' AND json_extract(data,'$.read_at') IS NULL)
-            OR (entity='actions' AND json_extract(data,'$.state')='pending'))
+            OR (entity='actions' AND json_extract(data,'$.state')='pending')
+            OR (entity='reminders' AND json_extract(data,'$.next_at')=json_extract(?1,'$.due'))
+            OR (entity='notes' AND json_extract(data,'$.task')=1 AND json_extract(data,'$.archived')=0
+                AND json_extract(data,'$.completed_at') IS NULL
+                AND json_extract(data,'$.revision')=json_extract(?1,'$.revision')))
     )sql");
     queue.bind(1,operation);
-    queue.bind(2,news?"news":"actions");
+    queue.bind(2,news?"news":finish?"reminders":task?"notes":"actions");
     queue.bind(3,key);
     queue.next();
     // The user can open cached news while sync is in flight. Another device
@@ -275,13 +283,21 @@ void Cache::sync(const Fetch& fetch, int days, Id now, const Send& send) {
             }
         }
         run(db,"DELETE FROM outbox");
+        // A pre-notes client might already have advanced past the migration.
+        // Bootstrap once, in the same transaction as the old outbox receipts.
+        {
+            Statement version(db,"PRAGMA user_version");
+            check(version.next());
+            if (version.number(0)==0)
+                run(db,"DELETE FROM records; DELETE FROM sync; PRAGMA user_version=1;");
+        }
         Id cursor = 0;
         {
             Statement last(db,"SELECT cursor FROM sync WHERE id=1");
             if (last.next()) cursor=last.number(0);
         }
         for (;;) {
-            auto page = Json::parse(fetch("sync?compact=1&limit=40&cursor="+std::to_string(cursor),{}));
+            auto page = Json::parse(fetch("sync?compact=1&notes=1&limit=40&cursor="+std::to_string(cursor),{}));
             const auto& changes = page.at("changes");
             check(changes.is_array());
             for (auto& change : changes) {
@@ -325,6 +341,8 @@ std::string Cache::snapshot(const std::function<void(const std::string&)>& emit)
             auto mark = marks.find({type,key});
             if (mark!=marks.end()) {
                 if (type=="news") data["read_at"]=mark->second;
+                else if (type=="reminders") data["next_at"]=nullptr;
+                else if (type=="notes") data["completed_at"]=mark->second;
                 else {
                     data["state"]="completed";
                     data["snoozed_until"]=nullptr;
