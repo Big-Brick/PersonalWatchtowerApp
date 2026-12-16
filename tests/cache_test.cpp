@@ -69,4 +69,46 @@ int main() {
         assert(cache.snapshot().find("\"stamp\":600")!=std::string::npos);
     }
     std::remove(path);
+    const std::string mark = R"({"operation_id":"m","kind":"read","key":"n","at":"2026-01-01T00:00:00.000Z"})";
+    const std::string done = R"({"operation_id":"d","kind":"complete","key":"a","at":"2026-01-01T00:00:00.000Z"})";
+    {
+        Cache cache(path);
+        cache.sync([](auto,auto){
+            return R"({"cursor":2,"more":false,"changes":[
+              {"seq":1,"entity":"news","key":"n","deleted":0,"record":{"title":"Test","content":"body","discovered_at":"2026-01-01","read_at":null,"line_id":null,"result_id":null}},
+              {"seq":2,"entity":"actions","key":"a","deleted":0,"record":{"news_id":"n","state":"pending","snoozed_until":"2099-01-01"}}
+            ]})";
+        },0,1);
+        cache.enqueue(mark);
+        cache.enqueue(done);
+        try { cache.enqueue(mark); return 3; } catch (const std::runtime_error&) {}
+        try { cache.enqueue(R"({"kind":"snooze","key":"a"})"); return 4; } catch (const std::runtime_error&) {}
+    }
+    {
+        Cache cache(path);
+        auto before=cache.snapshot();
+        assert(before.find("\"queued\":2")!=std::string::npos);
+        assert(before.find("\"unread\":[]")!=std::string::npos);
+        assert(before.find("\"pending\":0")!=std::string::npos);
+        int sends=0;
+        auto send=[&](const std::string& op) {
+            ++sends;
+            if(op==mark) return R"({"operation_id":"m","outcome":"superseded"})";
+            assert(op==done);
+            return R"({"operation_id":"d","outcome":"accepted"})";
+        };
+        try {
+            cache.sync([](auto,auto)->std::string{throw std::runtime_error("connection lost");},0,2,send);
+            return 5;
+        } catch (const std::runtime_error&) {}
+        assert(before==cache.snapshot() && sends==2);
+        cache.sync([](auto,auto){
+            return R"({"cursor":3,"more":false,"changes":[{"seq":3,"entity":"actions","key":"a","deleted":0,"content_seq":2,"patch":{"state":"completed","snoozed_until":null}}]})";
+        },0,3,send);
+        auto after=cache.snapshot();
+        assert(sends==4 && after.find("\"queued\":0")!=std::string::npos);
+        assert(after.find("\"unread\":[\"n\"]")!=std::string::npos);
+        assert(after.find("\"conflicts\":1")!=std::string::npos);
+    }
+    std::remove(path);
 }

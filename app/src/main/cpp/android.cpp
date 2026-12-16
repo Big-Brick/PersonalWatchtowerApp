@@ -30,6 +30,8 @@ Java_ua_bigbrick_watchtower_Client_load(JNIEnv* env, jobject client, jbyteArray 
         if (sync) {
             auto fetch = env->GetMethodID(cls,"fetch","(Ljava/lang/String;)[B");
             if (!fetch) return nullptr;
+            auto post = env->GetMethodID(cls,"post","([B)[B");
+            if (!post) return nullptr;
             cache.sync([&](const std::string& request, const std::vector<std::string>& keys) {
                 std::string url = request;
                 for (auto& key : keys) {
@@ -46,7 +48,12 @@ Java_ua_bigbrick_watchtower_Client_load(JNIEnv* env, jobject client, jbyteArray 
                 auto data = static_cast<jbyteArray>(env->CallObjectMethod(client,fetch,arg));
                 env->DeleteLocalRef(arg);
                 return read(env,data);
-            },days,now);
+            },days,now,[&](const std::string& payload) {
+                auto arg = bytes(env,payload);
+                auto reply = static_cast<jbyteArray>(env->CallObjectMethod(client,post,arg));
+                env->DeleteLocalRef(arg);
+                return read(env,reply);
+            });
         }
         std::function<void(const std::string&)> emit;
         if (catalog) {
@@ -65,5 +72,17 @@ Java_ua_bigbrick_watchtower_Client_load(JNIEnv* env, jobject client, jbyteArray 
         if (!env->ExceptionCheck())
             env->ThrowNew(env->FindClass("java/io/IOException"), "Watchtower cache or sync error");
         return nullptr;
+    }
+}
+
+
+extern "C" JNIEXPORT void JNICALL
+Java_ua_bigbrick_watchtower_Client_queue(JNIEnv* env, jobject, jbyteArray path, jbyteArray payload) {
+    try {
+        watchtower::Cache cache(read(env,path));
+        cache.enqueue(read(env,payload));
+    } catch (...) {
+        if (!env->ExceptionCheck())
+            env->ThrowNew(env->FindClass("java/io/IOException"), "Cannot save pending change");
     }
 }

@@ -147,6 +147,12 @@ final class Catalog {
                 "recorded_at","timestamp","updated_at","created_at","published_at");
     }
 
+    static boolean snoozed(Entry e) {
+        if (!"pending".equals(e.get("state"))) return false;
+        try { return Instant.parse(e.get("snoozed_until")).isAfter(Instant.now()); }
+        catch (java.time.DateTimeException ignored) { return false; }
+    }
+
     String status(Entry e) {
         switch (e.type) {
             case "news": return e.get("read_at").isEmpty() ? "Непрочитано" : "Прочитано";
@@ -155,6 +161,7 @@ final class Catalog {
             case "actions":
                 if ("completed".equals(e.get("state"))) return "Виконано";
                 if ("dismissed".equals(e.get("state"))) return "Відхилено";
+                if (snoozed(e)) return "Відкладено до " + date(e.get("snoozed_until")) + " · " + priority(e);
                 return "До виконання · " + priority(e);
             case "results": return (unread(e) ? "Непрочитано · " : "") + e.get("status");
             default: return e.first("state","status","phase","classification");

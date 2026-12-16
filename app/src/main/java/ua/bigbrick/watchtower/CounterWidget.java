@@ -48,7 +48,10 @@ public final class CounterWidget extends AppWidgetProvider {
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
     }
 
-    @Override public void onDisabled(Context context) { cancel(context); }
+    @Override public void onDisabled(Context context) {
+        // The one-shot job may also be delivering offline changes for the app.
+        context.getSystemService(JobScheduler.class).cancel(PERIODIC);
+    }
 
     static void cancel(Context context) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);

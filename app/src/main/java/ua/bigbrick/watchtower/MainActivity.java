@@ -144,7 +144,7 @@ public final class MainActivity extends Activity {
         catalog = null;
         LinearLayout body = screen("Personal Watchtower", null, null);
         body.addView(label("Підключити цей пристрій", 24, DARK, true));
-        body.addView(label("На сайті введи назву пристрою, вибери «Тільки читання» та натисни «Видати ключі». Скопіюй увесь JSON у поле нижче.", 16, MUTED, false));
+        body.addView(label("На сайті введи назву пристрою та натисни «Видати ключі». Скопіюй увесь JSON у поле нижче.", 16, MUTED, false));
         body.addView(button("Відкрити пристрої на сайті", () ->
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Client.SITE + "/devices")))));
         EditText keys = new EditText(this);
@@ -204,10 +204,11 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
 
+    private int queued;
     private String lastSync = "";
     private void status(String value) {
-        message = value;
-        if (indicator != null) indicator.setText(value);
+        message = queued > 0 ? value + " · У черзі " + queued : value;
+        if (indicator != null) indicator.setText(message);
     }
 
     private boolean stale(int id) {
@@ -215,11 +216,15 @@ public final class MainActivity extends Activity {
     }
 
     private void show(Catalog snapshot, Client.Feed feed, boolean cached, int days) {
+        boolean marksChanged = queued != feed.queued;
+        queued = feed.queued;
+        if (feed.conflicts > 0) notifyUser("Частину позначок пропущено через новіші зміни або видалення на сайті.");
         lastSync = "Синхронізовано " + Catalog.date(java.time.Instant.ofEpochMilli(feed.stamp).toString());
         status(cached ? "Кеш · " + lastSync : lastSync);
         CounterWidget.display(this, feed, "");
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        if (catalog != null && shownCursor == feed.cursor && shownDays == days) return;
+        if (!marksChanged && catalog != null && shownCursor == feed.cursor && shownDays == days
+                && current != null && !"actions".equals(current.type)) return;
         shownCursor = feed.cursor;
         shownDays = days;
         catalog = snapshot;
@@ -276,7 +281,7 @@ public final class MainActivity extends Activity {
                             : offline ? "Немає мережі. Для першої синхронізації потрібен інтернет."
                             : "Не вдалося оновити дані. Повтори спробу.";
                     if (input != null) { connect(reason); return; }
-                    if (offline) CounterWidget.schedule(this);
+                    if (offline || (!denied && queued > 0)) CounterWidget.schedule(this);
                     if (catalog != null) status((offline ? "Офлайн" : reason) + " · " + lastSync);
                     else {
                         LinearLayout retry = screen("Personal Watchtower", null, null);
@@ -312,6 +317,15 @@ public final class MainActivity extends Activity {
     }
 
     private void disconnect() {
+        if (queued == 0 && !loading) { forgetDevice(); return; }
+        new android.app.AlertDialog.Builder(this).setTitle("Від’єднати пристрій?")
+                .setMessage("Локальний кеш і ненадіслані позначки буде видалено.")
+                .setNegativeButton("Скасувати",null)
+                .setPositiveButton("Від’єднати",(dialog,which) -> forgetDevice()).show();
+    }
+
+    private void forgetDevice() {
+        queued = 0;
         current = null;
         session++;
         loading = retryOnConnect = false;
@@ -402,7 +416,7 @@ public final class MainActivity extends Activity {
     private static String[] filters(String type) {
         switch (type) {
             case "news": case "results": return new String[]{"Непрочитані","Прочитані","Усі"};
-            case "actions": return new String[]{"До виконання","Виконані","Відхилені","Усі"};
+            case "actions": return new String[]{"До виконання","Відкладені","Виконані","Відхилені","Усі"};
             case "lines": return new String[]{"Активні","Архів","Усі"};
             case "workers": return new String[]{"Увімкнені","Вимкнені","Усі"};
             default: return new String[0];
@@ -415,7 +429,9 @@ public final class MainActivity extends Activity {
         switch (e.type) {
             case "news": return filter == 0 ? catalog.unread(e) : !e.get("read_at").isEmpty();
             case "results": return catalog.unread(e) == (filter == 0);
-            case "actions": return e.get("state").equals(new String[]{"pending","completed","dismissed"}[filter]);
+            case "actions":
+                if (filter < 2) return "pending".equals(e.get("state")) && Catalog.snoozed(e) == (filter == 1);
+                return e.get("state").equals(filter == 2 ? "completed" : "dismissed");
             case "lines": return e.is("archived") == (filter == 1);
             case "workers": return e.is("enabled") == (filter == 0);
             default: return true;
@@ -516,6 +532,7 @@ public final class MainActivity extends Activity {
         Entry line = catalog.line(e);
         if (line != null && line != e) meta.add(catalog.title(line));
         if (!catalog.status(e).isEmpty()) meta.add(catalog.status(e));
+        if (e.is("_queued")) meta.add("У черзі");
         if (!catalog.time(e).isEmpty()) meta.add(Catalog.date(catalog.time(e)));
         if (meta.length() > 0) card.addView(label(meta.toString(), 13, GREEN, true));
         TextView title = label(catalog.title(e), 18, DARK, true);
@@ -604,10 +621,114 @@ public final class MainActivity extends Activity {
         return true;
     }
 
+    private void notifyUser(String text) {
+        Toast.makeText(this,text,Toast.LENGTH_LONG).show();
+    }
+
+    private void change(Entry entry, String kind, long until, long cursor) {
+        if (loading) {
+            notifyUser("Триває синхронізація. Спробуй ще раз за мить.");
+            return;
+        }
+        boolean snooze = kind.equals("snooze");
+        long at = System.currentTimeMillis();
+        if (snooze && (!connected() || until <= at)) {
+            notifyUser(until <= at ? "Вибери час у майбутньому." : "Для відкладання потрібен інтернет.");
+            return;
+        }
+        int id = session;
+        loading = true;
+        status(snooze ? "Відкладаю дію…" : "Зберігаю позначку…");
+        Client.IO.execute(() -> {
+            try {
+                Client client = new Client(this,credentials.read());
+                if (snooze) {
+                    boolean accepted = client.snooze(entry.key,until,cursor);
+                    runOnUiThread(() -> {
+                        if (stale(id)) return;
+                        loading = false;
+                        notifyUser(accepted ? "Відкладено до " + Catalog.date(java.time.Instant.ofEpochMilli(until).toString())
+                                : "Дія вже змінилася на сайті. Перевір її стан.");
+                        refresh(null);
+                    });
+                    return;
+                }
+                client.mark(kind,entry.key,at);
+                Catalog local = new Catalog();
+                Client.Feed feed = client.read(local,false);
+                runOnUiThread(() -> {
+                    if (stale(id)) return;
+                    loading = false;
+                    show(local,feed,true,-1);
+                    if (connected()) refresh(null);
+                    else {
+                        status("Офлайн · " + lastSync);
+                        CounterWidget.schedule(this);
+                    }
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    if (stale(id)) return;
+                    loading = false;
+                    notifyUser(snooze ? "Сайт не підтвердив відкладання. Перевір стан дії."
+                            : "Не вдалося зберегти позначку. Перевір стан запису.");
+                    refresh(null);
+                });
+            }
+        });
+    }
+
+    private void chooseSnooze(Entry entry) {
+        if (!connected()) {
+            notifyUser("Для відкладання потрібен інтернет.");
+            return;
+        }
+        long cursor = shownCursor;
+        java.time.ZoneId zone = java.time.ZoneId.of("Europe/Kyiv");
+        String[] options = {"На годину", "На 3 години", "До завтра, 09:00", "Вибрати дату й час…"};
+        new android.app.AlertDialog.Builder(this).setTitle("Відкласти дію · час Києва")
+            .setItems(options, (dialog, which) -> {
+                java.time.ZonedDateTime now = java.time.ZonedDateTime.now(zone);
+                if (which < 3) {
+                    java.time.ZonedDateTime target = which == 2
+                            ? now.toLocalDate().plusDays(1).atTime(9,0).atZone(zone)
+                            : now.plusHours(which == 0 ? 1 : 3);
+                    change(entry,"snooze",target.toInstant().toEpochMilli(),cursor);
+                    return;
+                }
+                android.app.DatePickerDialog date = new android.app.DatePickerDialog(this,
+                    (view,y,m,d) -> {
+                        android.app.TimePickerDialog time = new android.app.TimePickerDialog(this,
+                            (picker,h,min) -> change(entry,"snooze",
+                                    java.time.LocalDateTime.of(y,m+1,d,h,min).atZone(zone).toInstant().toEpochMilli(),cursor),
+                            now.plusHours(1).getHour(),now.getMinute(),true);
+                        time.setTitle("Час за Києвом");
+                        time.show();
+                    },now.getYear(),now.getMonthValue()-1,now.getDayOfMonth());
+                date.show();
+            }).show();
+    }
+
+    private void controls(LinearLayout body, Entry e) {
+        if (e.is("_queued")) {
+            body.addView(label("Позначку збережено на пристрої. Очікує синхронізації.", 14, GREEN, false));
+            body.addView(button("Синхронізувати", () -> refresh(null)));
+        } else if ("news".equals(e.type) && e.get("read_at").isEmpty()) {
+            body.addView(button("Позначити прочитаною", () -> change(e,"read",0,shownCursor)));
+        } else if ("actions".equals(e.type) && "pending".equals(e.get("state"))) {
+            LinearLayout row = new LinearLayout(this);
+            row.addView(button("Виконано", () -> change(e,"complete",0,shownCursor)),
+                    new LinearLayout.LayoutParams(0,-2,1));
+            row.addView(button("Відкласти…", () -> chooseSnooze(e)),new LinearLayout.LayoutParams(0,-2,1));
+            body.addView(row);
+        }
+    }
+
     private void detail(LinearLayout body, Entry e) {
         if (!catalog.status(e).isEmpty()) body.addView(label(catalog.status(e), 14, GREEN, true));
         body.addView(label(catalog.title(e), 23, DARK, true));
         if (!catalog.time(e).isEmpty()) body.addView(label(Catalog.date(catalog.time(e)), 14, MUTED, false));
+        controls(body,e);
         if (e.is("_evicted")) {
             body.addView(label("Текст поза терміном зберігання. Збільш термін у налаштуваннях кешу, щоб завантажити його знову.", 15, MUTED, false));
             body.addView(button("Змінити термін зберігання", this::chooseRetention));
@@ -618,7 +739,7 @@ public final class MainActivity extends Activity {
             if (read != null) field(body, "Прочитано", Catalog.date(read.get("read_at")));
         }
         String[][] fields = {
-            {"deadline","Термін виконання"}, {"snoozed_until","Відкладено до"},
+            {"deadline","Термін виконання"},
             {"base_criticality","Базова критичність"}, {"next_due_at","Наступна перевірка"},
             {"last_started_at","Останній запуск"}, {"scheduled_for","Заплановано на"},
             {"finished_at","Завершено"}, {"event_date","Дата події"}, {"read_at","Прочитано"},

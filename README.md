@@ -24,7 +24,7 @@ Every master build uses an increasing version code and publishes a public APK to
 
 ## Connect
 
-1. Open [Devices](https://personal-watchtower.bigbrick.chatgpt.site/devices) in your signed-in browser. Choose **Тільки читання** and issue credentials for this device.
+1. Open [Devices](https://personal-watchtower.bigbrick.chatgpt.site/devices) in your signed-in browser. Enter a device name and issue credentials for this device.
 2. Paste the complete JSON into the app and tap **Підключити**. After a successful request the credentials are encrypted using Android Keystore.
 3. Add **Personal Watchtower** (4×1 cells) from the launcher widget picker. Existing widgets may need to be removed and re-added to adopt the new dimensions. Tap the widget to open the app. Use **Оновити** to reload the feed and both counters. The widget displays the last successful sync time. Periodic polling is disabled. Push delivery is a separate future step.
 
@@ -32,7 +32,11 @@ Every master build uses an increasing version code and publishes a public APK to
 
 The app and widget share a per-device SQLite database in Android private no-backup storage. Cached content is plaintext inside the app sandbox. Disconnect removes credentials and queues cache deletion. Revoke the device on the site to prevent future downloads. Revocation cannot erase data already downloaded onto an offline device.
 
-The first sync starts at zero. Opening or returning to the app, reconnecting while open, manual refresh and widget setup trigger GET /api/client/v1/sync?compact=1 with the last committed cursor. A failed offline refresh schedules a one-shot network job. The C++ core applies ordered changes, deletes and status patches in a single transaction with the cursor. On failure the previous snapshot remains readable. No news or action is modified on the server.
+The first sync starts at zero. Opening or returning to the app, reconnecting while open, manual refresh and widget setup trigger GET /api/client/v1/sync?compact=1 with the last committed cursor. A failed offline refresh schedules a one-shot network job. The C++ core applies ordered changes, deletes and status patches in a single transaction with the cursor. On failure the previous snapshot remains readable. All paired devices can send status changes, including devices previously registered for reading only. Opening a record never marks it automatically.
+
+Use **Позначити прочитаною** or **Виконано** in the detail view. The SQLite outbox persists each mark before updating the UI and widget. Sync posts it to /api/client/v1/operations using the same operation ID and UTC timestamp on retries. The queued overlay is removed when the server state and cursor commit together. Disconnect discards unsent changes.
+
+**Відкласти…** requires connectivity and offers presets and a custom date and time in Kyiv. Snoozing never changes the deadline. The **Відкладені** filter shows snoozed actions until their wake time. The widget counts all pending actions, including snoozed ones.
 
 **Ще → Кеш** controls retention by publication/start date (default 90 days). Only read news and read check bodies expire after a successful sync. Metadata, actions, news with pending actions including snoozed ones, unread content and other sections remain. Increasing retention or reverting to unread/pending retrieves missing bodies in batches from GET /api/client/v1/bodies. The limit does not cap total database size.
 

@@ -50,11 +50,13 @@ final class Client {
     static final class Denied extends IOException {}
     static final class Feed {
         final JSONArray news;
-        final int pending;
+        final int pending, queued, conflicts;
         final long stamp, cursor;
         Feed(JSONObject result) throws JSONException {
             news = result.getJSONArray("unread");
             pending = result.getInt("pending");
+            queued = result.getInt("queued");
+            conflicts = result.getInt("conflicts");
             stamp = result.getLong("stamp");
             cursor = result.getLong("cursor");
         }
@@ -80,11 +82,45 @@ final class Client {
         catalog.accept(new JSONObject(new String(page, StandardCharsets.UTF_8)));
     }
 
+    private native void queue(byte[] path, byte[] operation) throws IOException;
+
+    private static String iso(long millis) {
+        return new java.time.format.DateTimeFormatterBuilder().appendInstant(3).toFormatter()
+                .format(java.time.Instant.ofEpochMilli(millis));
+    }
+
+    private static JSONObject operation(String kind, String key, long at) throws JSONException {
+        return new JSONObject().put("operation_id", java.util.UUID.randomUUID().toString())
+                .put("kind", kind).put("key", key).put("at", iso(at));
+    }
+
+    void mark(String kind, String key, long at) throws Exception {
+        queue(path, operation(kind,key,at).toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    boolean snooze(String key, long until, long cursor) throws Exception {
+        JSONObject op = operation("snooze",key,System.currentTimeMillis())
+                .put("until",iso(until)).put("cursor",cursor);
+        JSONObject reply = new JSONObject(new String(post(op.toString().getBytes(StandardCharsets.UTF_8)),
+                StandardCharsets.UTF_8));
+        if (!reply.getString("operation_id").equals(op.getString("operation_id")))
+            throw new IOException("Unexpected receipt");
+        return "accepted".equals(reply.getString("outcome"));
+    }
+
+    private byte[] post(byte[] payload) throws IOException {
+        return request("operations",payload);
+    }
+
     private byte[] fetch(String request) throws IOException {
+        return request(request,null);
+    }
+
+    private byte[] request(String request, byte[] payload) throws IOException {
         URL url = new URL(SITE + "/api/client/v1/" + request);
         HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
         try {
-            connection.setRequestMethod("GET");
+            connection.setRequestMethod(payload == null ? "GET" : "POST");
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(15000);
@@ -92,6 +128,14 @@ final class Client {
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Authorization", "Bearer " + token);
             connection.setRequestProperty("OAI-Sites-Authorization", "Bearer " + gateway);
+            if (payload != null) {
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(payload.length);
+                connection.setRequestProperty("Content-Type", "application/json");
+                try (java.io.OutputStream out = connection.getOutputStream()) {
+                    out.write(payload);
+                }
+            }
             int code = connection.getResponseCode();
             if (code == 401 || code == 403 || (code >= 300 && code < 400)) throw new Denied();
             if (code != 200) throw new IOException("HTTP " + code);

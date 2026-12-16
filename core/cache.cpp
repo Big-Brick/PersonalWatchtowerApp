@@ -165,6 +165,7 @@ Cache::Cache(const std::string& path) {
           PRAGMA auto_vacuum=FULL;
           PRAGMA secure_delete=ON;
           CREATE TABLE IF NOT EXISTS records(entity TEXT,id TEXT,seq INTEGER,data TEXT,PRIMARY KEY(entity,id));
+          CREATE TABLE IF NOT EXISTS outbox(entity TEXT,id TEXT,payload TEXT NOT NULL,PRIMARY KEY(entity,id));
           CREATE TABLE IF NOT EXISTS sync(id INTEGER PRIMARY KEY,cursor INTEGER,stamp INTEGER);
         )sql");
     } catch (...) {
@@ -174,9 +175,42 @@ Cache::Cache(const std::string& path) {
 }
 Cache::~Cache() { sqlite3_close(db); }
 
-void Cache::sync(const Fetch& fetch, int days, Id now) {
+void Cache::enqueue(const std::string& operation) {
+    auto op = Json::parse(operation);
+    auto key = op.at("key").get<std::string>();
+    bool news = op.at("kind")=="read";
+    check(news || op.at("kind")=="complete");
+    check(!op.at("operation_id").get<std::string>().empty() && !op.at("at").get<std::string>().empty());
+    Statement queue(db, R"sql(
+        INSERT OR IGNORE INTO outbox SELECT entity,id,? FROM records WHERE entity=? AND id=?
+          AND ((entity='news' AND json_extract(data,'$.read_at') IS NULL)
+            OR (entity='actions' AND json_extract(data,'$.state')='pending'))
+    )sql");
+    queue.bind(1,operation);
+    queue.bind(2,news?"news":"actions");
+    queue.bind(3,key);
+    queue.next();
+    check(sqlite3_changes(db)==1);
+}
+
+void Cache::sync(const Fetch& fetch, int days, Id now, const Send& send) {
     run(db,"BEGIN IMMEDIATE");
     try {
+        // A retry after an ambiguous network failure sends the same operation IDs.
+        // Retire them only together with the authoritative server snapshot.
+        int skipped = 0;
+        {
+            Statement pending(db,"SELECT payload FROM outbox ORDER BY rowid");
+            while (pending.next()) {
+                auto payload = pending.text(0);
+                auto receipt = Json::parse(send(payload));
+                check(receipt.at("operation_id")==Json::parse(payload).at("operation_id"));
+                auto outcome = receipt.at("outcome");
+                check(outcome=="accepted" || outcome=="superseded" || outcome=="deleted");
+                if (outcome!="accepted") ++skipped;
+            }
+        }
+        run(db,"DELETE FROM outbox");
         Id cursor = 0;
         {
             Statement last(db,"SELECT cursor FROM sync WHERE id=1");
@@ -202,6 +236,7 @@ void Cache::sync(const Fetch& fetch, int days, Id now) {
         save.bind(2,now);
         save.next();
         run(db,"COMMIT");
+        conflicts = skipped;
     } catch (...) {
         sqlite3_exec(db,"ROLLBACK",nullptr,nullptr,nullptr);
         throw;
@@ -213,12 +248,26 @@ std::string Cache::snapshot(const std::function<void(const std::string&)>& emit)
     if (!last.next()) return {};
     Statement rows(db, emit ? "SELECT entity,id,data FROM records ORDER BY seq" :
         "SELECT entity,id,data FROM records WHERE entity IN ('lines','news','actions','results')");
+    // Pending marks are a view over unchanged server records, never a new cursor.
+    std::map<std::pair<std::string,std::string>,std::string> marks;
+    Statement pending(db,"SELECT entity,id,json_extract(payload,'$.at') FROM outbox");
+    while (pending.next()) marks[{pending.text(0),pending.text(1)}] = pending.text(2);
     Id page = 0;
     auto feed = loadFeed([&](Id) {
         auto changes = Json::array();
         while (changes.size()<40 && rows.next()) {
-            changes.push_back({{"entity",rows.text(0)},{"key",rows.text(1)},
-                               {"record",Json::parse(rows.text(2))},{"deleted",0}});
+            auto type = rows.text(0), key = rows.text(1);
+            auto data = Json::parse(rows.text(2));
+            auto mark = marks.find({type,key});
+            if (mark!=marks.end()) {
+                if (type=="news") data["read_at"]=mark->second;
+                else {
+                    data["state"]="completed";
+                    data["snoozed_until"]=nullptr;
+                }
+                data["_queued"]=1;
+            }
+            changes.push_back({{"entity",type},{"key",key},{"record",std::move(data)},{"deleted",0}});
         }
         bool more = changes.size()==40;
         auto result = Json{{"cursor",++page},{"more",more},{"changes",std::move(changes)}}.dump();
@@ -227,6 +276,8 @@ std::string Cache::snapshot(const std::function<void(const std::string&)>& emit)
     });
     auto json = Json::parse(serialize(feed));
     json["cursor"] = last.number(0);
+    json["queued"] = marks.size();
+    json["conflicts"] = conflicts;
     json["stamp"] = last.number(1);
     return json.dump();
 }

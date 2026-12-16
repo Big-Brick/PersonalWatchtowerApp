@@ -34,12 +34,12 @@ public final class RefreshJob extends JobService {
         new Handler(Looper.getMainLooper()).post(() -> {
             if (!running.remove(params)) return;
             if (new Credentials(this).connected() && (feed != null || !message.isEmpty())) CounterWidget.display(this, feed, message);
-            jobFinished(params, false);
+            jobFinished(params, feed == null && message.isEmpty() && new Credentials(this).connected());
         });
     }
 
     @Override public boolean onStopJob(JobParameters params) {
         running.remove(params);
-        return false;
+        return new Credentials(this).connected();
     }
 }
