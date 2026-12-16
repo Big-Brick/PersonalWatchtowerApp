@@ -190,6 +190,18 @@ void Cache::enqueue(const std::string& operation) {
     queue.bind(2,news?"news":"actions");
     queue.bind(3,key);
     queue.next();
+    // The user can open cached news while sync is in flight. Another device
+    // or an earlier tap may already have marked it by the time we get here.
+    if (news && sqlite3_changes(db)==0) {
+        Statement existing(db, R"sql(
+            SELECT 1 FROM records WHERE entity='news' AND id=? AND
+              (json_extract(data,'$.read_at') IS NOT NULL OR EXISTS (
+                SELECT 1 FROM outbox WHERE entity='news' AND id=records.id))
+        )sql");
+        existing.bind(1,key);
+        check(existing.next());
+        return;
+    }
     check(sqlite3_changes(db)==1);
 }
 

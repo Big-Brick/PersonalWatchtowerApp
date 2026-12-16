@@ -81,7 +81,8 @@ int main() {
         },0,1);
         cache.enqueue(mark);
         cache.enqueue(done);
-        try { cache.enqueue(mark); return 3; } catch (const std::runtime_error&) {}
+        // Duplicate opens keep the first operation and timestamp.
+        cache.enqueue(R"({"operation_id":"second","kind":"read","key":"n","at":"2026-01-02T00:00:00.000Z"})");
         try { cache.enqueue(R"({"kind":"snooze","key":"a"})"); return 4; } catch (const std::runtime_error&) {}
     }
     {
@@ -109,6 +110,13 @@ int main() {
         assert(sends==4 && after.find("\"queued\":0")!=std::string::npos);
         assert(after.find("\"unread\":[\"n\"]")!=std::string::npos);
         assert(after.find("\"conflicts\":1")!=std::string::npos);
+        cache.sync([](auto,auto){
+            return R"({"cursor":4,"more":false,"changes":[{"seq":4,"entity":"news","key":"n","deleted":0,"content_seq":1,"patch":{"read_at":"2026-01-02","revision":2}}]})";
+        },0,4);
+        cache.enqueue(mark);
+        assert(cache.snapshot().find("\"queued\":0")!=std::string::npos);
+        try { cache.enqueue(R"({"operation_id":"x","kind":"read","key":"missing","at":"now"})"); return 6; }
+        catch (const std::runtime_error&) {}
     }
     std::remove(path);
 }

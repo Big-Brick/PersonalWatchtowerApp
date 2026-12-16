@@ -33,10 +33,15 @@ public final class MainActivity extends Activity {
     private static final class Screen {
         final String type;
         Entry item, parent;
+        // Keep the opened body visible even if marking an old item as read
+        // immediately makes it eligible for cache expiry.
+        String openText = "";
         boolean rebind(Catalog data) {
             Entry detail = item == null ? null : data.find(item.type,item.key);
             Entry owner = parent == null ? null : data.find(parent.type,parent.key);
             if ((item != null && detail == null) || (parent != null && owner == null)) return false;
+            if (detail != null && "news".equals(type) && !detail.is("_evicted"))
+                openText = detail.get("content");
             item = detail;
             parent = owner;
             return true;
@@ -46,6 +51,7 @@ public final class MainActivity extends Activity {
         Screen(String type, Entry item, Entry parent) {
             this.type = type;
             this.item = item;
+            if (item != null && "news".equals(type)) openText = item.get("content");
             this.parent = parent;
             if (parent != null && filters(type).length > 1) filter = filters(type).length - 1;
         }
@@ -317,7 +323,7 @@ public final class MainActivity extends Activity {
     }
 
     private void disconnect() {
-        if (queued == 0 && !loading) { forgetDevice(); return; }
+        if (queued == 0 && savingReads.isEmpty() && !loading) { forgetDevice(); return; }
         new android.app.AlertDialog.Builder(this).setTitle("Від’єднати пристрій?")
                 .setMessage("Локальний кеш і ненадіслані позначки буде видалено.")
                 .setNegativeButton("Скасувати",null)
@@ -326,6 +332,7 @@ public final class MainActivity extends Activity {
 
     private void forgetDevice() {
         queued = 0;
+        savingReads.clear();
         current = null;
         session++;
         loading = retryOnConnect = false;
@@ -346,6 +353,8 @@ public final class MainActivity extends Activity {
         current.scroll = page.getScrollY();
         history.push(current);
         current = next;
+        if ("news".equals(next.type) && next.item != null && !next.openText.isEmpty()
+                && !next.item.is("_evicted")) markRead(next.item);
         render();
     }
 
@@ -521,6 +530,44 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void newsPreview(LinearLayout card, Entry entry) {
+        String text = entry.get("content");
+        if (entry.is("_evicted") || text.isEmpty()) {
+            card.addView(label(entry.is("_evicted") ? "Текст поза кешем" : "Без тексту", 13, MUTED, false));
+        } else {
+            // Limit layout work for long articles. A short article can still span more than three lines.
+            boolean capped = text.length() > 350;
+            int end = capped && Character.isHighSurrogate(text.charAt(349)) ? 349 : 350;
+            TextView excerpt = label(capped ? text.substring(0,end) + "…" : text, 15, MUTED, false);
+            excerpt.setMaxLines(3);
+            excerpt.setEllipsize(TextUtils.TruncateAt.END);
+            TextView hint = label("", 13, MUTED, true);
+            excerpt.addOnLayoutChangeListener((view,l,t,r,b,oldL,oldT,oldR,oldB) -> {
+                android.text.Layout layout = excerpt.getLayout();
+                if (layout == null || layout.getLineCount() == 0) return;
+                int last = Math.min(layout.getLineCount(),excerpt.getMaxLines()) - 1;
+                boolean clipped = capped || layout.getLineCount() > excerpt.getMaxLines()
+                        || layout.getEllipsisCount(last) > 0 || layout.getLineEnd(last) < text.length();
+                String caption = clipped ? "Уривок · Читати далі →" : "Повний текст";
+                if (!TextUtils.equals(caption,hint.getText())) {
+                    hint.setTextColor(clipped ? GREEN : MUTED);
+                    hint.setText(caption);
+                }
+            });
+            card.addView(excerpt);
+            card.addView(hint);
+        }
+        if (entry.get("read_at").isEmpty()) {
+            Button mark = button("Позначити прочитаною", () -> markRead(entry));
+            mark.setContentDescription("Позначити прочитаною · " + catalog.title(entry));
+            mark.setEnabled(!savingReads.contains(entry.key));
+            mark.setTextSize(14);
+            mark.setMinHeight(dp(48));
+            mark.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xffe3f4ee));
+            card.addView(mark, new LinearLayout.LayoutParams(-1,-2));
+        }
+    }
+
     private void card(LinearLayout parent, Entry e) {
         LinearLayout card = column();
         GradientDrawable background = new GradientDrawable();
@@ -539,12 +586,15 @@ public final class MainActivity extends Activity {
         title.setMaxLines(3);
         title.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(title);
-        String preview = catalog.summary(e);
-        if (!preview.isEmpty()) {
-            TextView excerpt = label(preview.substring(0, Math.min(350, preview.length())), 15, MUTED, false);
-            excerpt.setMaxLines(3);
-            excerpt.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(excerpt);
+        if ("news".equals(e.type)) newsPreview(card,e);
+        else {
+            String preview = catalog.summary(e);
+            if (!preview.isEmpty()) {
+                TextView excerpt = label(preview.substring(0, Math.min(350, preview.length())), 15, MUTED, false);
+                excerpt.setMaxLines(3);
+                excerpt.setEllipsize(TextUtils.TruncateAt.END);
+                card.addView(excerpt);
+            }
         }
         card.setOnClickListener(v -> push(new Screen(e.type, e, null)));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
@@ -625,8 +675,18 @@ public final class MainActivity extends Activity {
         Toast.makeText(this,text,Toast.LENGTH_LONG).show();
     }
 
+    private final Set<String> savingReads = new HashSet<>();
+
+    private void markRead(Entry entry) {
+        if (entry.get("read_at").isEmpty() && savingReads.add(entry.key))
+            change(entry,"read",0,shownCursor);
+    }
+
     private void change(Entry entry, String kind, long until, long cursor) {
-        if (loading) {
+        // Reads can arrive while cached news is visible during sync. Client.IO
+        // serializes them after the refresh and preserves the original tap time.
+        boolean read = kind.equals("read");
+        if (loading && !read) {
             notifyUser("Триває синхронізація. Спробуй ще раз за мить.");
             return;
         }
@@ -637,7 +697,7 @@ public final class MainActivity extends Activity {
             return;
         }
         int id = session;
-        loading = true;
+        if (!read) loading = true;
         status(snooze ? "Відкладаю дію…" : "Зберігаю позначку…");
         Client.IO.execute(() -> {
             try {
@@ -657,11 +717,17 @@ public final class MainActivity extends Activity {
                 Catalog local = new Catalog();
                 Client.Feed feed = client.read(local,false);
                 runOnUiThread(() -> {
-                    if (stale(id)) return;
-                    loading = false;
+                    if (id != session) return;
+                    if (isDestroyed() || isFinishing()) {
+                        CounterWidget.schedule(this);
+                        return;
+                    }
+                    if (read) savingReads.remove(entry.key);
+                    else loading = false;
                     show(local,feed,true,-1);
-                    if (connected()) refresh(null);
-                    else {
+                    if (connected()) {
+                        if (savingReads.isEmpty()) refresh(null);
+                    } else {
                         status("Офлайн · " + lastSync);
                         CounterWidget.schedule(this);
                     }
@@ -669,7 +735,10 @@ public final class MainActivity extends Activity {
             } catch (Exception failure) {
                 runOnUiThread(() -> {
                     if (stale(id)) return;
-                    loading = false;
+                    if (read) {
+                        savingReads.remove(entry.key);
+                        render();
+                    } else loading = false;
                     notifyUser(snooze ? "Сайт не підтвердив відкладання. Перевір стан дії."
                             : "Не вдалося зберегти позначку. Перевір стан запису.");
                     refresh(null);
@@ -714,7 +783,8 @@ public final class MainActivity extends Activity {
             body.addView(label("Позначку збережено на пристрої. Очікує синхронізації.", 14, GREEN, false));
             body.addView(button("Синхронізувати", () -> refresh(null)));
         } else if ("news".equals(e.type) && e.get("read_at").isEmpty()) {
-            body.addView(button("Позначити прочитаною", () -> change(e,"read",0,shownCursor)));
+            if (savingReads.contains(e.key)) body.addView(label("Зберігаю позначку…",14,GREEN,false));
+            else body.addView(button("Позначити прочитаною", () -> markRead(e)));
         } else if ("actions".equals(e.type) && "pending".equals(e.get("state"))) {
             LinearLayout row = new LinearLayout(this);
             row.addView(button("Виконано", () -> change(e,"complete",0,shownCursor)),
@@ -729,7 +799,7 @@ public final class MainActivity extends Activity {
         body.addView(label(catalog.title(e), 23, DARK, true));
         if (!catalog.time(e).isEmpty()) body.addView(label(Catalog.date(catalog.time(e)), 14, MUTED, false));
         controls(body,e);
-        if (e.is("_evicted")) {
+        if (e.is("_evicted") && current.openText.isEmpty()) {
             body.addView(label("Текст поза терміном зберігання. Збільш термін у налаштуваннях кешу, щоб завантажити його знову.", 15, MUTED, false));
             body.addView(button("Змінити термін зберігання", this::chooseRetention));
         }
@@ -752,7 +822,8 @@ public final class MainActivity extends Activity {
             {"raw_request_body","Запит"}, {"raw_response_body","Відповідь"}
         };
         for (String[] pair : fields) {
-            String value = e.get(pair[0]);
+            String value = "news".equals(e.type) && "content".equals(pair[0])
+                    ? current.openText : e.get(pair[0]);
             if (value.isEmpty()) continue;
             if (pair[0].equals("report") && report(body, value, e.get("summary"))) continue;
             if (value.startsWith("{") || value.startsWith("[")) {
