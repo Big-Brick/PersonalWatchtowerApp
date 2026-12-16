@@ -70,8 +70,12 @@ final class Client {
         try {
             byte[] data = load(path,sync,target != null,retention(context),System.currentTimeMillis());
             if (data == null) return null;
-            Feed feed = new Feed(new JSONObject(new String(data, StandardCharsets.UTF_8)));
-            if (target != null) target.index(feed.news);
+            JSONObject result = new JSONObject(new String(data, StandardCharsets.UTF_8));
+            Feed feed = new Feed(result);
+            if (target != null) {
+                target.index(feed.news);
+                target.scheduleGroups = result.getJSONObject("schedule");
+            }
             return feed;
         } finally {
             catalog = null;

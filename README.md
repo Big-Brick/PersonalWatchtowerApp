@@ -28,6 +28,10 @@ Every master build uses an increasing version code and publishes a public APK to
 2. Paste the complete JSON into the app and tap **Підключити**. After a successful request the credentials are encrypted using Android Keystore.
 3. Add **Personal Watchtower** (4×1 cells) from the launcher widget picker. Existing widgets may need to be removed and re-added to adopt the new dimensions. Tap the widget to open the app. Use **Оновити** to reload the feed and both counters. The widget displays the last successful sync time. Periodic polling is disabled. Push delivery is a separate future step.
 
+## Check schedule
+
+Open **Розклад** in the bottom bar. **Тиждень** groups planned runs from Monday through Sunday by Kyiv time, with daily checks on every day and today's group highlighted. **Інші** lists monthly and one-time checks separately. Counts refer to scheduled runs in each view. Tap a row for worker details. The view uses cached rules for enabled workers on non-archived lines and works offline. It does not start checks or change their schedules.
+
 ## Offline reader
 
 The app and widget share a per-device SQLite database in Android private no-backup storage. Cached content is plaintext inside the app sandbox. Disconnect removes credentials and queues cache deletion. Revoke the device on the site to prevent future downloads. Revocation cannot erase data already downloaded onto an offline device.

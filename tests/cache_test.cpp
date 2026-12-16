@@ -1,10 +1,50 @@
 #include "cache.hpp"
+#include <nlohmann/json.hpp>
 #include <cassert>
 #include <cstdio>
 #include <stdexcept>
 
 int main() {
     using watchtower::Cache;
+    {
+        Cache cache(":memory:");
+        cache.sync([](auto,auto){
+            return R"({"cursor":10,"more":false,"changes":[
+              {"seq":1,"entity":"lines","key":"l","deleted":0,"record":{"archived":0}},
+              {"seq":2,"entity":"lines","key":"x","deleted":0,"record":{"archived":1}},
+              {"seq":3,"entity":"workers","key":"w","deleted":0,"record":{"line_id":"l","enabled":1,"schedule":{"type":"weekly","time":"12:00","weekdays":[1,1,4,7]}}},
+              {"seq":4,"entity":"workers","key":"d","deleted":0,"record":{"line_id":"l","enabled":1,"schedule":"{\"type\":\"daily\",\"time\":\"07:00\"}"}},
+              {"seq":5,"entity":"workers","key":"a","deleted":0,"record":{"line_id":"x","enabled":1,"schedule":{"type":"daily","time":"06:00"}}},
+              {"seq":6,"entity":"workers","key":"off","deleted":0,"record":{"line_id":"l","enabled":0,"schedule":{"type":"daily","time":"09:00"}}},
+              {"seq":7,"entity":"workers","key":"monthly","deleted":0,"record":{"line_id":"l","enabled":1,"schedule":{"type":"monthly","day":1,"time":"09:00"}}},
+              {"seq":8,"entity":"workers","key":"once","deleted":0,"record":{"line_id":"l","enabled":1,"schedule":{"type":"once","date":"2027-01-22","time":"08:00"}}},
+              {"seq":9,"entity":"workers","key":"bad","deleted":0,"record":{"line_id":"l","enabled":1,"schedule":"?"}},
+              {"seq":10,"entity":"workers","key":"late","deleted":0,"record":{"line_id":"l","enabled":1,"schedule":{"type":"monthly","day":21,"time":"06:00"}}}
+            ]})";
+        },90,1);
+        auto summary = [&] {
+            return nlohmann::json::parse(cache.snapshot([](auto&){})).at("schedule");
+        };
+        auto groups = summary();
+        for (int day=1;day<=7;++day) {
+            const auto& items = groups.at(std::to_string(day));
+            bool weekly = day==1 || day==4 || day==7;
+            assert(items.size()==(weekly?2:1));
+            assert(items.at(0).at("id")=="d" && items.at(0).at("time")=="07:00");
+            if (weekly) assert(items.at(1).at("id")=="w");
+        }
+        assert(groups.at("monthly").at(0).at("day")==1);
+        assert(groups.at("monthly").at(1).at("day")==21);
+        assert(groups.at("once").at(0).at("date")=="2027-01-22");
+        assert(groups.at("other").at(0).at("id")=="bad");
+        assert(!nlohmann::json::parse(cache.snapshot()).contains("schedule"));
+        cache.sync([](auto,auto){
+            return R"({"cursor":11,"more":false,"changes":[
+                {"seq":11,"entity":"lines","key":"l","deleted":0,"record":{"archived":1}}
+            ]})";
+        },90,2);
+        assert(summary().empty());
+    }
     const char* path = "test.db";
     std::remove(path);
     {

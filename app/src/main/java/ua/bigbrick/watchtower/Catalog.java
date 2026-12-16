@@ -50,6 +50,13 @@ final class Catalog {
     }
 
     private final Map<String, Map<String, Entry>> tables = new HashMap<>();
+    JSONObject scheduleGroups = new JSONObject();
+
+    JSONArray group(String name) {
+        JSONArray items = scheduleGroups.optJSONArray(name);
+        return items == null ? new JSONArray() : items;
+    }
+
     private final Set<String> unread = new HashSet<>();
     void accept(JSONObject page) throws JSONException {
         JSONArray changes = page.getJSONArray("changes");
@@ -91,10 +98,14 @@ final class Catalog {
         return unread.contains(e.key);
     }
 
+    // Older Android time-zone databases may only know Kyiv by its old spelling.
+    static final ZoneId KYIV = ZoneId.of(ZoneId.getAvailableZoneIds().contains("Europe/Kyiv")
+            ? "Europe/Kyiv" : "Europe/Kiev");
+
     static String date(String value) {
         try {
             return DateTimeFormatter.ofPattern("dd.MM.yyyy  HH:mm")
-                .withZone(ZoneId.of("Europe/Kyiv")).format(Instant.parse(value));
+                .withZone(KYIV).format(Instant.parse(value));
         } catch (java.time.DateTimeException ignored) { return value; }
     }
 

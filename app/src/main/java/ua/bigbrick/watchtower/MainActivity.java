@@ -230,7 +230,7 @@ public final class MainActivity extends Activity {
         CounterWidget.display(this, feed, "");
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         if (!marksChanged && catalog != null && shownCursor == feed.cursor && shownDays == days
-                && current != null && !"actions".equals(current.type)) return;
+                && current != null && !"actions".equals(current.type) && !"schedule".equals(current.type)) return;
         shownCursor = feed.cursor;
         shownDays = days;
         catalog = snapshot;
@@ -376,6 +376,7 @@ public final class MainActivity extends Activity {
         body.addView(indicator);
         if (current.item != null) detail(body, current.item);
         else if (current.type.equals("more")) menu(body);
+        else if (current.type.equals("schedule")) schedule(body);
         else list(body);
         if (!nested) navigation();
         ScrollView shown = page;
@@ -385,19 +386,121 @@ public final class MainActivity extends Activity {
 
     private void navigation() {
         LinearLayout nav = new LinearLayout(this);
-        for (String type : new String[]{"news","actions","lines","more"}) {
-            String name = Catalog.sections.getOrDefault(type, "Ще");
+        for (String type : new String[]{"news","actions","lines","schedule","more"}) {
+            String name = type.equals("schedule") ? "Розклад" : Catalog.sections.getOrDefault(type, "Ще");
             Button tab = button(name, () -> select(type));
+            tab.setTextSize(13);
             tab.setMinWidth(0);
             tab.setMinimumWidth(0);
             tab.setPadding(0, dp(8), 0, dp(8));
             boolean active = current.type.equals(type) || (type.equals("more") &&
-                    !Arrays.asList("news","actions","lines").contains(current.type));
+                    !Arrays.asList("news","actions","lines","schedule").contains(current.type));
             tab.setTextColor(active ? 0xff75edcc : 0xffdcebe9);
             tab.setBackgroundColor(active ? 0xff20484f : DARK);
             nav.addView(tab, new LinearLayout.LayoutParams(0, -2, 1));
         }
         root.addView(nav);
+    }
+
+    private void schedule(LinearLayout body) {
+        final String[] days = {"Понеділок","Вівторок","Середа","Четвер","П’ятниця","Субота","Неділя"};
+        int today = java.time.LocalDate.now(Catalog.KYIV).getDayOfWeek().getValue();
+        int count = 0;
+        for (int d=1;d<=7;d++) count += catalog.group(String.valueOf(d)).length();
+        int extra = catalog.group("monthly").length() + catalog.group("once").length()
+                + catalog.group("other").length();
+        body.addView(label("Розклад перевірок",23,DARK,true));
+        body.addView(label("Плановий час за Києвом · Активні воркери",14,MUTED,false));
+
+        LinearLayout tabs = new LinearLayout(this);
+        String[] captions = {"Тиждень · " + count, "Інші · " + extra};
+        for (int i=0;i<captions.length;i++) {
+            final int index = i;
+            Button tab = button(captions[i], () -> {
+                current.filter = index;
+                current.scroll = 0;
+                render();
+            });
+            boolean active = current.filter == i;
+            tab.setSelected(active);
+            tab.setTextColor(active ? 0xffffffff : DARK);
+            tab.setBackgroundColor(active ? GREEN : 0xffe3eeec);
+            tabs.addView(tab,new LinearLayout.LayoutParams(0,-2,1));
+        }
+        body.addView(tabs);
+        if (current.filter == 0) {
+            for (int d=1;d<=7;d++)
+                scheduleBlock(body,days[d-1],catalog.group(String.valueOf(d)),d==today);
+        } else {
+            if (extra == 0) body.addView(label("Інших перевірок не заплановано.",15,MUTED,false));
+            String[] keys = {"monthly","once","other"};
+            String[] titles = {"Щомісячні","Разові","Інші графіки"};
+            for (int i=0;i<keys.length;i++) {
+                JSONArray items = catalog.group(keys[i]);
+                if (items.length()>0) scheduleBlock(body,titles[i],items,false);
+            }
+        }
+    }
+
+    private void scheduleBlock(LinearLayout body, String title, JSONArray items, boolean today) {
+        LinearLayout block = column();
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(today ? 0xffe9f8f3 : 0xffffffff);
+        background.setCornerRadius(dp(14));
+        if (today) background.setStroke(dp(1),GREEN);
+        block.setBackground(background);
+        block.setPadding(dp(14),dp(8),dp(14),dp(8));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
+        params.topMargin = dp(14);
+        body.addView(block,params);
+        TextView heading = label(title + (today ? " · Сьогодні" : ""),18,today ? GREEN : DARK,true);
+        block.addView(heading);
+        if (items.length()==0) block.addView(label("Немає перевірок",14,MUTED,false));
+        for (int i=0;i<items.length();i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            Entry worker = catalog.find("workers",item.optString("id"));
+            if (worker == null) continue;
+            Entry line = catalog.line(worker);
+            View divider = new View(this);
+            divider.setBackgroundColor(0xffdcebe9);
+            block.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
+
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0,dp(6),0,dp(6));
+            row.setMinimumHeight(dp(54));
+            TextView time = label(item.optString("time","—"),16,GREEN,true);
+            time.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
+            time.setPadding(0,0,dp(14),0);
+            row.addView(time,new LinearLayout.LayoutParams(-2,-2));
+            LinearLayout description = column();
+            String name = catalog.title(worker);
+            StringJoiner meta = new StringJoiner(" · ");
+            if (line != null && !catalog.title(line).equals(name)) meta.add(catalog.title(line));
+            if (item.optBoolean("daily")) meta.add("Щодня");
+            if (item.has("day")) meta.add(item.optInt("day") + "-го числа");
+            if (item.has("date")) {
+                String date = item.optString("date");
+                try {
+                    date = java.time.LocalDate.parse(date)
+                            .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy"));
+                } catch (java.time.DateTimeException ignored) {}
+                meta.add(date);
+            }
+            TextView nameView = label(name,15,DARK,true);
+            nameView.setPadding(0,dp(2),0,dp(2));
+            description.addView(nameView);
+            if (meta.length()>0) description.addView(label(meta.toString(),13,MUTED,false));
+            String due = worker.get("next_due_at");
+            if (item.has("day") && !due.isEmpty())
+                description.addView(label("За планом · " + Catalog.date(due),13,GREEN,false));
+            if (!item.has("time")) description.addView(label("Графік не визначено",13,MUTED,false));
+            row.addView(description,new LinearLayout.LayoutParams(0,-2,1));
+            row.addView(label("›",22,MUTED,false),new LinearLayout.LayoutParams(-2,-2));
+            row.setOnClickListener(v -> push(new Screen("workers",worker,null)));
+            block.addView(row);
+        }
     }
 
     private void menu(LinearLayout body) {
@@ -753,7 +856,7 @@ public final class MainActivity extends Activity {
             return;
         }
         long cursor = shownCursor;
-        java.time.ZoneId zone = java.time.ZoneId.of("Europe/Kyiv");
+        java.time.ZoneId zone = Catalog.KYIV;
         String[] options = {"На годину", "На 3 години", "До завтра, 09:00", "Вибрати дату й час…"};
         new android.app.AlertDialog.Builder(this).setTitle("Відкласти дію · час Києва")
             .setItems(options, (dialog, which) -> {

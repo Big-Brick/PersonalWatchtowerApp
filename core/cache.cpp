@@ -1,4 +1,5 @@
 #include "cache.hpp"
+#include <algorithm>
 #include "feed.hpp"
 #include <sqlite3.h>
 #include <nlohmann/json.hpp>
@@ -156,6 +157,57 @@ void retain(sqlite3* db, int days, const Fetch& fetch) {
         }
     }
 }
+
+// Times in the stored rules are Kyiv wall times. The next due instant can be
+// overdue, so use the recurrence itself for the weekly plan.
+Json scheduleSummary(sqlite3* db) {
+    Statement plans(db, R"sql(
+        WITH active AS (
+            SELECT w.id, json_extract(w.data,'$.schedule') AS rule
+            FROM records w JOIN records l
+              ON l.entity='lines' AND l.id=json_extract(w.data,'$.line_id')
+            WHERE w.entity='workers' AND json_extract(w.data,'$.enabled')=1
+              AND json_extract(l.data,'$.archived')=0
+        ), valid AS (
+            SELECT id, CASE WHEN json_valid(rule) THEN rule ELSE '{}' END AS plan
+            FROM active
+        )
+        SELECT id, plan FROM valid
+        ORDER BY json_extract(plan,'$.date'),json_extract(plan,'$.day'),
+                 json_extract(plan,'$.time'),id
+    )sql");
+    Json groups = Json::object();
+    while (plans.next()) {
+        auto id = plans.text(0);
+        auto plan = Json::parse(plans.text(1),nullptr,false);
+        if (!plan.is_object() || !plan.contains("time") || !plan["time"].is_string()) {
+            groups["other"].push_back({{"id",id}});
+            continue;
+        }
+        auto& kind = plan["type"];
+        Json item = {{"id",id},{"time",plan["time"]}};
+        if (kind=="daily" || (kind=="weekly" && plan["weekdays"].is_array())) {
+            const bool daily = kind=="daily";
+            item["daily"]=daily;
+            bool placed=false;
+            for (int day=1;day<=7;++day) {
+                auto& days=plan["weekdays"];
+                if (daily || std::find(days.begin(),days.end(),day)!=days.end()) {
+                    groups[std::to_string(day)].push_back(item);
+                    placed=true;
+                }
+            }
+            if (!placed) groups["other"].push_back(item);
+        } else if (kind=="monthly" && plan["day"].is_number_integer()) {
+            item["day"]=plan["day"];
+            groups["monthly"].push_back(item);
+        } else if (kind=="once" && plan["date"].is_string()) {
+            item["date"]=plan["date"];
+            groups["once"].push_back(item);
+        } else groups["other"].push_back(item);
+    }
+    return groups;
+}
 }
 
 Cache::Cache(const std::string& path) {
@@ -287,6 +339,7 @@ std::string Cache::snapshot(const std::function<void(const std::string&)>& emit)
         return result;
     });
     auto json = Json::parse(serialize(feed));
+    if (emit) json["schedule"] = scheduleSummary(db);
     json["cursor"] = last.number(0);
     json["queued"] = marks.size();
     json["conflicts"] = conflicts;
