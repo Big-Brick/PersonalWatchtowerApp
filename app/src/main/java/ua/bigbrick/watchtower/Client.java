@@ -113,6 +113,11 @@ final class Client {
                 StandardCharsets.UTF_8));
     }
 
+    JSONObject schedule(JSONObject data) throws Exception {
+        return new JSONObject(new String(request("worker-schedule",data.toString().getBytes(StandardCharsets.UTF_8)),
+                StandardCharsets.UTF_8));
+    }
+
     private byte[] post(byte[] payload) throws IOException {
         return request("operations",payload);
     }

@@ -30,7 +30,7 @@ Every master build uses an increasing version code and publishes a public APK to
 
 ## Check schedule
 
-Open **Розклад** in the bottom bar. **Тиждень** groups planned runs from Monday through Sunday by Kyiv time, with daily checks on every day and today's group highlighted. **Інші** lists monthly and one-time checks separately. Counts refer to scheduled runs in each view. Tap a row for worker details. The view uses cached rules for enabled workers on non-archived lines and works offline. It does not start checks or change their schedules.
+Open **Розклад** in the bottom bar. **Тиждень** groups planned runs from Monday through Sunday by Kyiv time, with daily checks on every day and today's group highlighted. **Інші** lists monthly and one-time checks separately. Counts refer to scheduled runs in each view. Tap a row for worker details. The view uses cached rules for enabled workers on non-archived lines and works offline. It does not start checks. Tap a worker and choose **Редагувати графік** to change its daily, weekly, monthly or one-time schedule in Kyiv time. Review the server-calculated next run and cancelled pending jobs before saving. Editing requires an internet connection; stale or actively running worker changes are rejected.
 
 ## Notes
 

@@ -931,6 +931,41 @@ public final class MainActivity extends Activity {
             }).show();
     }
 
+    boolean scheduleCommand(JSONObject command, java.util.function.Consumer<JSONObject> success) {
+        if (!connected() || loading) {
+            notifyUser(loading ? "Дочекайся синхронізації." : "Для зміни графіка потрібен інтернет.");
+            return false;
+        }
+        int id = session;
+        loading = true;
+        status("Перевіряю графік…");
+        Client.IO.execute(() -> {
+            try {
+                JSONObject result = new Client(this,credentials.read()).schedule(command);
+                runOnUiThread(() -> {
+                    if (stale(id)) return;
+                    loading = false;
+                    status(lastSync);
+                    success.accept(result);
+                    if ("apply".equals(command.optString("op"))) refresh(null);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (stale(id)) return;
+                    loading = false;
+                    status(lastSync);
+                    String message = error.getMessage();
+                    notifyUser("HTTP 409".equals(message)
+                            ? "Графік змінився або перевірка виконується. Онови дані й повтори."
+                            : "HTTP 422".equals(message) ? "Некоректний графік або дата в минулому."
+                            : "Сайт не підтвердив операцію. Перевір графік після синхронізації.");
+                    refresh(null);
+                });
+            }
+        });
+        return true;
+    }
+
     private void controls(LinearLayout body, Entry e) {
         if (e.is("_queued")) {
             body.addView(label("Позначку збережено на пристрої. Очікує синхронізації.", 14, GREEN, false));
@@ -951,7 +986,12 @@ public final class MainActivity extends Activity {
             body.addView(label("Текст поза терміном зберігання. Збільш термін у налаштуваннях кешу, щоб завантажити його знову.", 15, MUTED, false));
             body.addView(button("Змінити термін зберігання", this::chooseRetention));
         }
-        if (e.type.equals("workers")) field(body, "Графік", Catalog.schedule(e));
+        if (e.type.equals("workers")) {
+            field(body, "Графік", Catalog.schedule(e));
+            Entry line = catalog.line(e);
+            if (line != null && !line.is("archived"))
+                body.addView(button("Редагувати графік", () -> new ScheduleEditor(this,e).show()));
+        }
         if (e.type.equals("results")) {
             Entry read = catalog.find("result_reads", e.key);
             if (read != null) field(body, "Прочитано", Catalog.date(read.get("read_at")));
