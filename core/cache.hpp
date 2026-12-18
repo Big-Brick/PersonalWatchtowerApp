@@ -19,7 +19,8 @@ public:
     Cache(const Cache&) = delete;
     Cache& operator=(const Cache&) = delete;
     void enqueue(const std::string& operation);
-    void sync(const Fetch& fetch, int days, std::int64_t now, const Send& send = {});
+    void pruneChecks(int checkDays);
+    void sync(const Fetch& fetch, int days, std::int64_t now, const Send& send = {}, int checkDays = 30);
     std::string snapshot(const std::function<void(const std::string&)>& emit = {});
 };
 }

@@ -55,7 +55,7 @@ public final class MainActivity extends Activity {
             this.item = item;
             if (item != null && "news".equals(type)) openText = item.get("content");
             this.parent = parent;
-            if (parent != null && filters(type).length > 1) filter = filters(type).length - 1;
+            if ((parent != null || type.equals("results")) && filters(type).length > 1) filter = filters(type).length - 1;
         }
     }
     private boolean loading;
@@ -227,6 +227,7 @@ public final class MainActivity extends Activity {
     private int session;
     private boolean foreground, online, retryOnConnect;
     private long shownCursor = -1;
+    private boolean reloadLocal;
     private int shownDays = -1;
     private final android.net.ConnectivityManager.NetworkCallback network =
             new android.net.ConnectivityManager.NetworkCallback() {
@@ -287,8 +288,19 @@ public final class MainActivity extends Activity {
         status(cached ? "Кеш · " + lastSync : lastSync);
         CounterWidget.display(this, feed, "");
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        if (!marksChanged && catalog != null && shownCursor == feed.cursor && shownDays == days
+        if (catalog != null && catalog.boundary != 0 && !reloadLocal) {
+            List<Entry> keep = new ArrayList<>();
+            for (Entry e : catalog.rows("results")) {
+                Entry index = snapshot.older.get(e.key);
+                if (index != null && catalog.older.containsKey(e.key)
+                        && index.get("_seq").equals(catalog.older.get(e.key).get("_seq"))) keep.add(e);
+            }
+            snapshot.addHistory(keep,catalog.boundary);
+        }
+        if (!reloadLocal && !marksChanged && catalog != null && shownCursor == feed.cursor && shownDays == days
+                && catalog.older.keySet().equals(snapshot.older.keySet())
                 && current != null && afterSave==null && !"notes".equals(current.type) && !"schedule".equals(current.type)) return;
+        reloadLocal = false;
         shownCursor = feed.cursor;
         shownDays = days;
         catalog = snapshot;
@@ -309,7 +321,7 @@ public final class MainActivity extends Activity {
         loading = true;
         int id = session;
         int days = Client.retention(this);
-        boolean initial = input == null && catalog == null;
+        boolean initial = input == null && (catalog == null || reloadLocal);
         if (catalog == null) {
             LinearLayout body = screen("Personal Watchtower", null, null);
             body.addView(new ProgressBar(this));
@@ -373,13 +385,37 @@ public final class MainActivity extends Activity {
         int[] limits = {7,30,90,180,365,0};
         String[] names = {"7 днів","30 днів","90 днів","180 днів","365 днів","Без обмежень"};
         new android.app.AlertDialog.Builder(this)
-            .setTitle("Зберігати тексти прочитаних новин і перевірок")
+            .setTitle("Зберігати тексти прочитаних новин")
             .setItems(names, (dialog, which) -> {
                 getSharedPreferences("cache",0).edit().putInt("days",limits[which]).apply();
                 shownDays = -1;
                 render();
                 refresh(null);
             }).show();
+    }
+
+    private void chooseCheckDays() {
+        if (loading) { notifyUser("Дочекайся завершення синхронізації."); return; }
+        EditText field = new EditText(this);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        field.setText(String.valueOf(Client.checkDays(this)));
+        field.selectAll();
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Кеш перевірок у днях")
+                .setMessage("Типово 30 днів. Старіші звіти можна переглянути онлайн.")
+                .setView(field).setNegativeButton("Скасувати",null)
+                .setPositiveButton("Зберегти",null).show();
+        dialog.getButton(-1).setOnClickListener(v -> {
+            int days;
+            try { days = Integer.parseInt(field.getText().toString()); }
+            catch (NumberFormatException ex) { days = 0; }
+            if (days < 1 || days > 36500) { field.setError("Введи від 1 до 36 500 днів"); return; }
+            getSharedPreferences("cache",0).edit().putInt("checkDays",days).apply();
+            dialog.dismiss();
+            reloadLocal = true;
+            render();
+            refresh(null);
+        });
     }
 
     private void disconnect() {
@@ -404,6 +440,7 @@ public final class MainActivity extends Activity {
     }
 
     private void select(String type) {
+        catalog.clearHistory();
         history.clear();
         current = new Screen(type, null, null);
         render();
@@ -447,15 +484,17 @@ public final class MainActivity extends Activity {
 
     private void navigation() {
         LinearLayout nav = new LinearLayout(this);
-        for (String type : new String[]{"news","notes","lines","schedule","more"}) {
+        for (String type : new String[]{"news","notes","lines","results","schedule","more"}) {
             String name = type.equals("schedule") ? "Розклад" : Catalog.sections.getOrDefault(type, "Ще");
             Button tab = button(name, () -> select(type));
-            tab.setTextSize(13);
+            tab.setTextSize(12);
+            tab.setSingleLine();
+            tab.setAutoSizeTextTypeUniformWithConfiguration(8,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
             tab.setMinWidth(0);
             tab.setMinimumWidth(0);
             tab.setPadding(0, dp(8), 0, dp(8));
             boolean active = current.type.equals(type) || (type.equals("more") &&
-                    !Arrays.asList("news","notes","lines","schedule").contains(current.type));
+                    !Arrays.asList("news","notes","lines","results","schedule").contains(current.type));
             tab.setTextColor(active ? 0xff75edcc : 0xffdcebe9);
             tab.setBackgroundColor(active ? 0xff20484f : DARK);
             nav.addView(tab, new LinearLayout.LayoutParams(0, -2, 1));
@@ -566,14 +605,15 @@ public final class MainActivity extends Activity {
 
     private void menu(LinearLayout body) {
         int days = Client.retention(this);
-        body.addView(button("Кеш · " + (days == 0 ? "без обмежень" : days + " днів"), this::chooseRetention));
-        body.addView(label("Після синхронізації старі прочитані новини й перевірки залишаються без повного тексту. Непрочитані записи та новини з активними нотатками зберігаються повністю.", 14, MUTED, false));
+        body.addView(button("Кеш новин · " + (days == 0 ? "без обмежень" : days + " днів"), this::chooseRetention));
+        body.addView(button("Кеш перевірок · " + Client.checkDays(this) + " дн.", this::chooseCheckDays));
+        body.addView(label("Термін для перевірок діє й на непрочитані звіти. Непрочитані новини та новини з активними нотатками зберігаються повністю.", 14, MUTED, false));
         notes.settings(body);
         for (String type : Catalog.sections.keySet()) {
             if (type.equals("instructions")) body.addView(label("Моніторинг", 21, DARK, true));
             if (type.equals("jobs")) body.addView(label("Система", 21, DARK, true));
             if (type.equals("tasks")) body.addView(label("Архів", 21, DARK, true));
-            if (Arrays.asList("news","notes","lines").contains(type)) continue;
+            if (Arrays.asList("news","notes","lines","results").contains(type)) continue;
             Button link = button(Catalog.sections.get(type) + "  ·  " + catalog.rows(type).size(),
                     () -> push(new Screen(type, null, null)));
             link.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -623,6 +663,52 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void olderChecks() {
+        if (loading) { notifyUser("Дочекайся завершення завантаження."); return; }
+        final long day = 86_400_000L;
+        long end = catalog.boundary == 0 ? System.currentTimeMillis() - Client.checkDays(this)*day
+                                         : catalog.boundary;
+        long from = end - 30*day;
+        List<String> ids = new ArrayList<>();
+        for (Entry e : catalog.older.values()) {
+            long started = Catalog.started(e);
+            if (catalog.find("results",e.key)==null && (started >= from || started == Long.MIN_VALUE))
+                ids.add(e.key);
+        }
+        if (ids.isEmpty()) {
+            catalog.boundary = from;
+            notifyUser("За попередні 30 днів перевірок немає.");
+            render();
+            return;
+        }
+        Screen screen = current;
+        int id = session;
+        loading = true;
+        status("Завантажую старіші перевірки…");
+        Client.IO.execute(() -> {
+            try {
+                List<Entry> checks = new Client(this,credentials.read()).history(ids);
+                runOnUiThread(() -> {
+                    if (stale(id)) return;
+                    loading = false;
+                    status(lastSync);
+                    if (current != screen) return;
+                    catalog.addHistory(checks,from);
+                    current.scroll = page.getScrollY();
+                    current.limit += 25;
+                    render();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (stale(id)) return;
+                    loading = false;
+                    status(lastSync);
+                    notifyUser("Не вдалося завантажити історію. Перевір з’єднання й онови список.");
+                });
+            }
+        });
+    }
+
     private void list(LinearLayout body) {
         String type = current.type;
         if (current.parent != null) body.addView(label(catalog.title(current.parent), 16, GREEN, true));
@@ -659,7 +745,9 @@ public final class MainActivity extends Activity {
         List<Entry> entries = new ArrayList<>();
         for (Entry e : catalog.rows(type))
             if (belongs(e, current.parent) && matches(e)) entries.add(e);
-        entries.sort(Comparator.comparing(catalog::time).reversed());
+        if (type.equals("results")) entries.sort(Comparator.comparingLong(Catalog::started).reversed()
+                .thenComparing(e -> e.key));
+        else entries.sort(Comparator.comparing(catalog::time).reversed());
         Runnable redraw = () -> {
             cards.removeAllViews();
             int count = 0;
@@ -676,6 +764,10 @@ public final class MainActivity extends Activity {
                 current.scroll = page.getScrollY();
                 render();
             }));
+            else if (type.equals("results") && current.parent == null
+                    && catalog.hasOlder()) {
+                cards.addView(button("Завантажити попередні 30 днів", this::olderChecks));
+            }
         };
         redraw.run();
         search.addTextChangedListener(new TextWatcher() {

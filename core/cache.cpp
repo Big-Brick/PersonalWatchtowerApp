@@ -93,9 +93,8 @@ void apply(sqlite3* db, const Json& c, Id seq) {
     }
 }
 
-// Only read bodies are eligible. Keep the metadata for relations, filters and
-// future status patches. Never discard news linked to a pending action.
-void retain(sqlite3* db, int days, const Fetch& fetch) {
+// Only read news can expire. Checks have their own retention regardless of read state.
+void retain(sqlite3* db, int days, int checkDays, const Fetch& fetch) {
     run(db, R"sql(
         CREATE TEMP TABLE IF NOT EXISTS protected_news(id TEXT PRIMARY KEY);
         DELETE FROM protected_news;
@@ -111,10 +110,7 @@ void retain(sqlite3* db, int days, const Fetch& fetch) {
             json_extract(data,'$.read_at') IS NOT NULL AND
             id NOT IN (SELECT id FROM protected_news) AND
             julianday(json_extract(data,'$.discovered_at')) < julianday('now')-?
-          ELSE
-            EXISTS (SELECT 1 FROM records r WHERE r.entity='result_reads' AND r.id=t.id
-                    AND json_extract(r.data,'$.read_at') IS NOT NULL) AND
-            julianday(json_extract(data,'$.started_at')) < julianday('now')-?
+          ELSE coalesce(julianday(json_extract(data,'$.started_at')),0) < julianday('now')-?
           END,
           json_extract(data,'$._evicted')
         FROM records t WHERE entity IN ('news','results')
@@ -123,9 +119,9 @@ void retain(sqlite3* db, int days, const Fetch& fetch) {
     std::vector<Body> remove;
     std::map<std::string,std::map<std::string,Id>> need;
     rows.bind(1,days);
-    rows.bind(2,days);
+    rows.bind(2,checkDays);
     while (rows.next()) {
-        bool expired = days > 0 && rows.number(3);
+        bool expired = (rows.text(0)=="results" || days > 0) && rows.number(3);
         bool missing = rows.number(4);
         if (expired && !missing) remove.push_back({rows.text(0),rows.text(1),rows.number(2)});
         if (!expired && missing) need[rows.text(0)][rows.text(1)] = rows.number(2);
@@ -265,7 +261,22 @@ void Cache::enqueue(const std::string& operation) {
     check(sqlite3_changes(db)==1);
 }
 
-void Cache::sync(const Fetch& fetch, int days, Id now, const Send& send) {
+// A compact index supports date paging and the news -> line relationship.
+void Cache::pruneChecks(int checkDays) {
+    check(checkDays > 0);
+    Statement prune(db, R"sql(
+        UPDATE records SET data=json_object(
+            'line_id',json_extract(data,'$.line_id'),
+            'started_at',json_extract(data,'$.started_at'),
+            '_seq',seq,'_index',1,'_evicted',1)
+        WHERE entity='results' AND json_extract(data,'$._index') IS NOT 1
+          AND coalesce(julianday(json_extract(data,'$.started_at')),0) < julianday('now')-?
+    )sql");
+    prune.bind(1,checkDays);
+    prune.next();
+}
+
+void Cache::sync(const Fetch& fetch, int days, Id now, const Send& send, int checkDays) {
     run(db,"BEGIN IMMEDIATE");
     try {
         // A retry after an ambiguous network failure sends the same operation IDs.
@@ -310,7 +321,8 @@ void Cache::sync(const Fetch& fetch, int days, Id now, const Send& send) {
             if (!page.at("more").get<bool>()) break;
             check(!changes.empty());
         }
-        retain(db,days,fetch);
+        pruneChecks(checkDays);
+        retain(db,days,checkDays,fetch);
         Statement save(db,"INSERT OR REPLACE INTO sync VALUES(1,?,?)");
         save.bind(1,cursor);
         save.bind(2,now);

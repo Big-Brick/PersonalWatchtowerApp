@@ -44,6 +44,32 @@ final class Client {
             if (file.getName().startsWith("tower-")) file.delete();
     }
 
+    static int checkDays(Context context) {
+        return context.getSharedPreferences("cache",0).getInt("checkDays",30);
+    }
+
+    // Read historical reports directly into memory. Never pass them to SQLite.
+    java.util.List<Catalog.Entry> history(java.util.List<String> ids) throws Exception {
+        java.util.List<Catalog.Entry> entries = new java.util.ArrayList<>();
+        for (int start=0; start<ids.size(); start+=40) {
+            StringBuilder url = new StringBuilder("bodies?entity=results");
+            java.util.Set<String> batch = new java.util.HashSet<>(
+                    ids.subList(start, Math.min(start+40,ids.size())));
+            for (String id : batch) url.append("&key=").append(android.net.Uri.encode(id));
+            JSONArray items = new JSONObject(new String(fetch(url.toString()),StandardCharsets.UTF_8))
+                    .getJSONArray("items");
+            for (int i=0; i<items.length(); i++) {
+                JSONObject row = items.getJSONObject(i);
+                String id = row.getString("id");
+                if (!batch.remove(id)) throw new IOException("Unexpected check");
+                row.remove("seq");
+                entries.add(new Catalog.Entry("results",id,row));
+            }
+            if (!batch.isEmpty()) throw new IOException("Missing checks");
+        }
+        return entries;
+    }
+
     static int retention(Context context) {
         return context.getSharedPreferences("cache",0).getInt("days",90);
     }
@@ -64,13 +90,13 @@ final class Client {
         }
     }
 
-    private native byte[] load(byte[] path, boolean sync, boolean catalog, int days, long now)
+    private native byte[] load(byte[] path, boolean sync, boolean catalog, int days, int checkDays, long now)
             throws IOException, JSONException;
 
     Feed read(Catalog target, boolean sync) throws Exception {
         catalog = target == null ? new Catalog() : target;
         try {
-            byte[] data = load(path,sync,true,retention(context),System.currentTimeMillis());
+            byte[] data = load(path,sync,true,retention(context),checkDays(context),System.currentTimeMillis());
             if (data == null) return null;
             JSONObject result = new JSONObject(new String(data, StandardCharsets.UTF_8));
             Feed feed = new Feed(result);

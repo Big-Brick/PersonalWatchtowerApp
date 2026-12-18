@@ -50,6 +50,31 @@ final class Catalog {
     }
 
     private final Map<String, Map<String, Entry>> tables = new HashMap<>();
+    final Map<String,Entry> older = new HashMap<>();
+    long boundary;
+
+    void addHistory(Collection<Entry> checks, long from) {
+        Map<String,Entry> results = tables.computeIfAbsent("results", ignored -> new LinkedHashMap<>());
+        for (Entry entry : checks) results.put(entry.key,entry);
+        boundary = from;
+    }
+
+    boolean hasOlder() {
+        for (String key : older.keySet()) if (find("results",key)==null) return true;
+        return false;
+    }
+
+    void clearHistory() {
+        Map<String,Entry> results = tables.get("results");
+        if (results != null) results.keySet().removeAll(older.keySet());
+        boundary = 0;
+    }
+
+    static long started(Entry entry) {
+        try { return Instant.parse(entry.get("started_at")).toEpochMilli(); }
+        catch (java.time.DateTimeException ignored) { return Long.MIN_VALUE; }
+    }
+
     JSONObject scheduleGroups = new JSONObject();
 
     JSONArray group(String name) {
@@ -66,7 +91,11 @@ final class Catalog {
             String key = change.getString("key");
             Map<String, Entry> table = tables.computeIfAbsent(type, ignored -> new LinkedHashMap<>());
             if (change.getInt("deleted") == 1) table.remove(key);
-            else table.put(key, new Entry(type, key, change.getJSONObject("record")));
+            else {
+                Entry entry = new Entry(type,key,change.getJSONObject("record"));
+                if (type.equals("results") && entry.is("_evicted")) older.put(key,entry);
+                else table.put(key,entry);
+            }
         }
     }
 
@@ -87,6 +116,7 @@ final class Catalog {
         Entry parent = find("news", e.get("news_id"));
         if (parent != null) e = parent;
         Entry result = find("results", e.get("result_id"));
+        if (result == null) result = older.get(e.get("result_id"));
         return find("lines", result == null ? e.get("line_id") : result.get("line_id"));
     }
 

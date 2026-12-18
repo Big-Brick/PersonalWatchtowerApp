@@ -23,9 +23,10 @@ std::string read(JNIEnv* env, jbyteArray data) {
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ua_bigbrick_watchtower_Client_load(JNIEnv* env, jobject client, jbyteArray path,
-        jboolean sync, jboolean catalog, jint days, jlong now) {
+        jboolean sync, jboolean catalog, jint days, jint checkDays, jlong now) {
     try {
         watchtower::Cache cache(read(env,path));
+        cache.pruneChecks(checkDays);
         auto cls = env->GetObjectClass(client);
         if (sync) {
             auto fetch = env->GetMethodID(cls,"fetch","(Ljava/lang/String;)[B");
@@ -53,7 +54,7 @@ Java_ua_bigbrick_watchtower_Client_load(JNIEnv* env, jobject client, jbyteArray 
                 auto reply = static_cast<jbyteArray>(env->CallObjectMethod(client,post,arg));
                 env->DeleteLocalRef(arg);
                 return read(env,reply);
-            });
+            },checkDays);
         }
         std::function<void(const std::string&)> emit;
         if (catalog) {

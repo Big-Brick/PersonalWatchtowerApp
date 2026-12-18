@@ -45,6 +45,35 @@ int main() {
         },90,2);
         assert(summary().empty());
     }
+    {
+        Cache cache(":memory:");
+        cache.sync([](auto,auto) {
+            return R"({"cursor":2,"more":false,"changes":[
+              {"seq":1,"entity":"results","key":"old","deleted":0,"record":{"line_id":"l","started_at":"2000-01-01T00:00:00Z","summary":"secret summary","report":"old report"}},
+              {"seq":2,"entity":"results","key":"new","deleted":0,"record":{"line_id":"l","started_at":"2099-01-01T00:00:00Z","report":"new report"}}
+            ]})";
+        },0,1);
+        auto snapshot = [&]() {
+            std::string records;
+            cache.snapshot([&](auto page){ records+=page; });
+            return records;
+        };
+        auto data = snapshot();
+        assert(data.find("secret summary")==std::string::npos);
+        assert(data.find("old report")==std::string::npos);
+        assert(data.find("new report")!=std::string::npos);
+        assert(data.find("2000-01-01")!=std::string::npos);
+        cache.sync([](auto url,auto keys) {
+            if (url=="bodies?entity=results") {
+                assert(keys.size()==1 && keys.front()=="old");
+                return R"({"items":[{"id":"old","seq":1,"line_id":"l","started_at":"2000-01-01T00:00:00Z","report":"restored report"}]})";
+            }
+            return R"({"cursor":2,"more":false,"changes":[]})";
+        },0,2,{},36500);
+        assert(snapshot().find("restored report")!=std::string::npos);
+        cache.pruneChecks(7);
+        assert(snapshot().find("restored report")==std::string::npos);
+    }
     const char* path = "test.db";
     std::remove(path);
     {

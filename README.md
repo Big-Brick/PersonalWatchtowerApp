@@ -48,7 +48,9 @@ Use **Позначити прочитаною** on an unread card to mark it wit
 
 **Відкласти…** requires connectivity and offers presets and a custom date and time in Kyiv. Snoozing never changes the deadline.
 
-**Ще → Кеш** controls retention by publication/start date (default 90 days). Only read news and read check bodies expire after a successful sync. Metadata, notes, news linked to active notes, unread content and other sections remain. Increasing retention or reverting to unread/pending retrieves missing bodies in batches from GET /api/client/v1/bodies. The limit does not cap total database size.
+**Ще → Кеш новин** controls how long to keep read news bodies (default 90 days). Unread news, news linked to active notes and news with pending actions remain available.
+
+**Перевірки** opens all recent check results, newest start first. **Ще → Кеш перевірок** sets an independent window (default 30 rolling days) for both read and unread reports. Local reads and sync prune old checks to an ID, start time, line and sync version for paging and news associations. Increasing the window restores missing reports on sync. At the end of the list, **Завантажити попередні 30 днів** fetches another fixed 30-day interval via GET /api/client/v1/bodies in batches of up to 40. These reports stay in memory until you leave the tab. No history request changes the sync cursor.
 
 ## Build
 
