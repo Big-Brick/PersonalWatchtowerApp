@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     static final int MUTED = 0xff526671;
     private Credentials credentials;
     private AppUpdater updater;
+    private NewsMarkdown newsMarkdown;
     private LinearLayout root;
     Catalog catalog;
     private final Deque<Screen> history = new ArrayDeque<>();
@@ -63,6 +64,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        newsMarkdown = new NewsMarkdown(this);
         credentials = new Credentials(this);
         updater = new AppUpdater(this, state);
         root = column();
@@ -786,10 +788,9 @@ public final class MainActivity extends Activity {
         if (entry.is("_evicted") || text.isEmpty()) {
             card.addView(label(entry.is("_evicted") ? "Текст поза кешем" : "Без тексту", 13, MUTED, false));
         } else {
-            // Limit layout work for long articles. A short article can still span more than three lines.
-            boolean capped = text.length() > 350;
-            int end = capped && Character.isHighSurrogate(text.charAt(349)) ? 349 : 350;
-            TextView excerpt = label(capped ? text.substring(0,end) + "…" : text, 15, MUTED, false);
+            TextView excerpt = label("", 15, MUTED, false);
+            excerpt.setLinkTextColor(GREEN);
+            boolean capped = newsMarkdown.preview(excerpt, text);
             excerpt.setMaxLines(3);
             excerpt.setEllipsize(TextUtils.TruncateAt.END);
             TextView hint = label("", 13, MUTED, true);
@@ -798,7 +799,7 @@ public final class MainActivity extends Activity {
                 if (layout == null || layout.getLineCount() == 0) return;
                 int last = Math.min(layout.getLineCount(),excerpt.getMaxLines()) - 1;
                 boolean clipped = capped || layout.getLineCount() > excerpt.getMaxLines()
-                        || layout.getEllipsisCount(last) > 0 || layout.getLineEnd(last) < text.length();
+                        || layout.getEllipsisCount(last) > 0 || layout.getLineEnd(last) < excerpt.length();
                 String caption = clipped ? "Уривок · Читати далі →" : "Повний текст";
                 if (!TextUtils.equals(caption,hint.getText())) {
                     hint.setTextColor(clipped ? GREEN : MUTED);
@@ -854,18 +855,26 @@ public final class MainActivity extends Activity {
     }
 
     void field(LinearLayout body, String caption, String value) {
+        field(body, caption, value, null);
+    }
+
+    private void field(LinearLayout body, String caption, String value, String newsField) {
+        boolean markdown = newsField != null;
         if (value.isEmpty()) return;
         TextView name = label(caption, 14, GREEN, true);
         name.setPadding(0, dp(16), 0, 0);
         body.addView(name);
-        TextView text = label(value, 16, DARK, false);
+        TextView text = label(markdown ? "" : value, 16, DARK, false);
         text.setLineSpacing(dp(3), 1);
-        if (value.startsWith("https://") || value.startsWith("http://")) {
+        if (markdown) {
+            text.setLinkTextColor(GREEN);
+            newsMarkdown.article(text, value);
+        } else if (value.startsWith("https://") || value.startsWith("http://")) {
             android.text.util.Linkify.addLinks(text, android.text.util.Linkify.WEB_URLS);
             text.setLinkTextColor(GREEN);
         }
-        text.setTextIsSelectable(true);
-        if ("Текст".equals(caption) && "news".equals(current.type)) notes.selection(text,current.item);
+        if (!markdown) text.setTextIsSelectable(true);
+        if ("content".equals(newsField)) notes.selection(text,current.item);
         body.addView(text);
     }
 
@@ -1105,6 +1114,10 @@ public final class MainActivity extends Activity {
             String value = "news".equals(e.type) && "content".equals(pair[0])
                     ? current.openText : e.get(pair[0]);
             if (value.isEmpty()) continue;
+            if ("news".equals(e.type) && ("content".equals(pair[0]) || "summary".equals(pair[0]))) {
+                field(body, pair[1], value, pair[0]);
+                continue;
+            }
             if (pair[0].equals("report") && report(body, value, e.get("summary"))) continue;
             if (value.startsWith("{") || value.startsWith("[")) {
                 try {

@@ -52,6 +52,17 @@ Use **Позначити прочитаною** on an unread card to mark it wit
 
 **Перевірки** opens all recent check results, newest start first. **Ще → Кеш перевірок** sets an independent window (default 30 rolling days) for both read and unread reports. Local reads and sync prune old checks to an ID, start time, line and sync version for paging and news associations. Increasing the window restores missing reports on sync. At the end of the list, **Завантажити попередні 30 днів** fetches another fixed 30-day interval via GET /api/client/v1/bodies in batches of up to 40. These reports stay in memory until you leave the tab. No history request changes the sync cursor.
 
+## News Markdown
+
+News previews and articles render Markdown offline with Markwon. The cache retains the source. HTML and remote images are disabled. Only HTTP(S) destinations are active.
+
+Android smoke check with a news body starting with `[Source](https://example.org)` followed by a blank line and `- **[Game](https://example.org/game) · 257 грн**`:
+
+- Check the preview shows the link labels. Tapping the excerpt opens the article.
+- Tap **Game** in the article to open the game URL. Long-press a phrase and choose **У нотатку** to copy the visible selection.
+- Verify a short label with a URL longer than 350 characters still counts as full text if it fits three lines. A four-line article should show the excerpt hint.
+- Check that `[local](file:///tmp/test)` is inert and a plain HTTPS URL remains clickable.
+
 ## Build
 
 Open the repository root in Android Studio with JDK 17 or 21, Android SDK 35, NDK 27.2.12479018 and CMake 3.22.1. Run `./gradlew :app:assembleDebug` (Windows: `gradlew.bat :app:assembleDebug`). Output: `app/build/outputs/apk/debug/app-debug.apk`. Use the signed release channel for updates.
